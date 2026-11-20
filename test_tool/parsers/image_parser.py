@@ -59,5 +59,20 @@ def extract_text_from_file(path: Path) -> str:
     if suffix == ".json":
         from .json_parser import read_json_file
         return read_json_file(path)
+    if suffix in {".html", ".htm"}:
+        from .html_parser import read_html_file
+        return read_html_file(path)
 
-    return path.read_text(encoding="utf-8")
+    raw = path.read_bytes()
+    if raw[:3] == b"\xef\xbb\xbf":
+        return raw[3:].decode("utf-8")
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16")
+    import locale
+    preferred = locale.getpreferredencoding()
+    for enc in (preferred, "utf-8", "gbk", "gb2312", "gb18030", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")

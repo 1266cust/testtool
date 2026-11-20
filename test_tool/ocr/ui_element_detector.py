@@ -424,16 +424,15 @@ class UIElementDetector:
 
         return fields
 
+    def _is_action_button(self, element: UIElement) -> bool:
+        """判断元素是否为可操作按钮：按钮类型，或带操作关键词的可交互元素。"""
+        if element.element_type == UIElementType.BUTTON:
+            return True
+        return bool(element.is_interactive and element.keywords)
+
     def _extract_action_buttons(self, elements: List[UIElement]) -> List[UIElement]:
         """提取可操作的按钮。"""
-        buttons: List[UIElement] = []
-
-        for elem in elements:
-            if elem.element_type == UIElementType.BUTTON:
-                buttons.append(elem)
-            elif elem.is_interactive and elem.keywords:
-                # 有操作关键词的可交互元素也视为按钮
-                buttons.append(elem)
+        buttons = [e for e in elements if self._is_action_button(e)]
 
         # 按重要性排序：有关键词的优先
         buttons.sort(key=lambda b: (-len(b.keywords), b.bounding_box.y))

@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import queue
+import re
 import shutil
+import threading
+import time
 import uuid
 from pathlib import Path
 from zipfile import ZipFile
@@ -18,7 +22,8 @@ from .core.logging import setup_logging, get_logger
 from .core.models import ReviewResult
 from .utils.file_utils import SUPPORTED_EXTENSIONS, IMAGE_EXTENSIONS
 from .parsers.image_parser import analyze_ui_image
-from .llm.config_loader import load_llm_config
+from .llm.config_loader import load_llm_config, find_env_file
+from .agent import TestAgent, get_or_create_session, remove_session
 
 # 知识库服务（可选导入）
 try:
@@ -43,8 +48,177 @@ app = Flask(__name__, template_folder=str(BASE_DIR / "templates"))
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 
 
+# ---------- 访问鉴权 ----------
+# 设置 WEB_ACCESS_TOKEN（.env 或环境变量）后，所有请求需携带令牌：
+#   - 查询参数 ?token=xxx
+#   - 请求头 Authorization: Bearer xxx 或 X-Access-Token: xxx
+#   - 浏览器会先跳转登录页，通过后写入 Cookie（有效期 7 天）
+# 未设置令牌时不启用鉴权（本地开发模式）。
+
+AUTH_COOKIE_NAME = "web_access_token"
+AUTH_COOKIE_MAX_AGE = 7 * 24 * 3600
+
+
+def _load_web_access_token() -> str:
+    token = os.environ.get("WEB_ACCESS_TOKEN", "").strip()
+    if not token:
+        env_file = find_env_file()
+        if env_file is not None:
+            try:
+                for line in env_file.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line.startswith("WEB_ACCESS_TOKEN="):
+                        token = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        break
+            except OSError:
+                pass
+    return token
+
+
+_WEB_ACCESS_TOKEN = _load_web_access_token()
+
+# 无需鉴权的路径（登录页与令牌提交端点）
+_AUTH_EXEMPT_PATHS = {"/auth/login"}
+
+# 页面路径（浏览器导航入口）：URL 带 token 进入时种 Cookie；无凭证时跳登录页
+_PAGE_PATHS = {"/"}
+# API 路径前缀：始终返回 JSON 401，不重定向
+_API_PREFIXES = ("/api/", "/download/")
+
+
+def _is_page_request() -> bool:
+    """确定性判断是否为浏览器页面导航请求（而非 API/fetch）。"""
+    if request.path in _PAGE_PATHS and request.method == "GET":
+        return True
+    return False
+
+
+@app.before_request
+def _check_access_token():
+    if not _WEB_ACCESS_TOKEN:
+        return None  # 未配置令牌，跳过鉴权
+
+    if request.path in _AUTH_EXEMPT_PATHS:
+        return None
+
+    supplied = (
+        request.args.get("token", "").strip()
+        or request.cookies.get(AUTH_COOKIE_NAME, "").strip()
+        or request.headers.get("X-Access-Token", "").strip()
+    )
+    auth_header = request.headers.get("Authorization", "").strip()
+    if auth_header.lower().startswith("bearer "):
+        supplied = supplied or auth_header[7:].strip()
+
+    if supplied and supplied == _WEB_ACCESS_TOKEN:
+        # URL 携带正确令牌但尚无 Cookie：仅对页面导航请求种 Cookie 并重定向到干净 URL
+        # （令牌不再留在地址栏/历史记录，后续 fetch 自动带 Cookie）；API 请求直接放行
+        if not request.cookies.get(AUTH_COOKIE_NAME) and request.args.get("token") and _is_page_request():
+            from flask import redirect
+            resp = redirect(request.path)
+            resp.set_cookie(AUTH_COOKIE_NAME, _WEB_ACCESS_TOKEN, max_age=AUTH_COOKIE_MAX_AGE, httponly=True, samesite="Lax")
+            return resp
+        return None
+
+    # 页面导航请求跳转登录页；API/fetch 请求返回 JSON 401
+    if _is_page_request():
+        return render_template("auth_login.html"), 401
+    return jsonify({"success": False, "error": "未授权访问：缺少或错误的访问令牌"}), 401
+
+
+@app.post("/auth/login")
+def auth_login():
+    if not _WEB_ACCESS_TOKEN:
+        return jsonify({"success": True})
+    token = (request.form.get("token") or request.json.get("token") or "").strip() if request.is_json else (request.form.get("token") or "").strip()
+    if token != _WEB_ACCESS_TOKEN:
+        return jsonify({"success": False, "error": "令牌错误"}), 401
+    resp = jsonify({"success": True})
+    resp.set_cookie(AUTH_COOKIE_NAME, token, max_age=AUTH_COOKIE_MAX_AGE, httponly=True, samesite="Lax")
+    return resp
+
+
+# ---------- 过期文件清理 ----------
+# 定期清理 web_uploads / web_outputs 下超过保留期的任务目录，避免磁盘无限膨胀。
+# 保留期通过 .env 的 WEB_RETENTION_DAYS 配置（默认 14 天，0 = 禁用清理）。
+
+
+def _load_retention_days() -> int:
+    raw = os.environ.get("WEB_RETENTION_DAYS", "").strip()
+    if not raw:
+        env_file = find_env_file()
+        if env_file is not None:
+            try:
+                for line in env_file.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line.startswith("WEB_RETENTION_DAYS="):
+                        raw = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        break
+            except OSError:
+                pass
+    try:
+        return max(0, int(raw)) if raw else 14
+    except ValueError:
+        return 14
+
+
+def cleanup_expired_dirs(retention_days: int) -> int:
+    """删除上传/输出目录下超过保留期的任务子目录，返回删除数量。"""
+    if retention_days <= 0:
+        return 0
+    cutoff = time.time() - retention_days * 86400
+    removed = 0
+    for root in (UPLOAD_ROOT, OUTPUT_ROOT):
+        if not root.is_dir():
+            continue
+        for child in root.iterdir():
+            try:
+                if not child.is_dir():
+                    continue
+                mtime = max(
+                    (p.stat().st_mtime for p in child.rglob("*") if p.is_file()),
+                    default=child.stat().st_mtime,
+                )
+                if mtime < cutoff:
+                    shutil.rmtree(child, ignore_errors=True)
+                    removed += 1
+            except OSError as exc:  # noqa: BLE001
+                logger.warning(f"清理目录失败 {child}: {exc}")
+    if removed:
+        logger.info(f"过期清理：删除 {removed} 个任务目录（保留 {retention_days} 天）")
+    return removed
+
+
+_cleanup_started = False
+
+
+def start_periodic_cleanup() -> None:
+    """启动时执行一次清理，并每天重复（后台守护线程）。"""
+    global _cleanup_started
+    if _cleanup_started:
+        return
+    _cleanup_started = True
+    retention = _load_retention_days()
+    if retention <= 0:
+        logger.info("WEB_RETENTION_DAYS=0，磁盘清理已禁用")
+        return
+
+    def _loop() -> None:
+        while True:
+            try:
+                cleanup_expired_dirs(retention)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"周期清理异常: {exc}")
+            time.sleep(24 * 3600)
+
+    threading.Thread(target=_loop, daemon=True, name="disk-cleanup").start()
+
+
 def _safe_name(filename: str) -> str:
-    return Path(filename).name
+    """提取安全文件名：兼容 / 与 \\ 两种分隔符，过滤 .. 等路径穿越片段。"""
+    normalized = (filename or "").replace("\\", "/").rstrip("/")
+    parts = [p for p in normalized.split("/") if p not in ("", ".", "..")]
+    return parts[-1] if parts else ""
 
 
 def validate_upload_file(file) -> tuple[bool, str]:
@@ -89,7 +263,10 @@ def generate():
 
     uploaded_docs = request.files.getlist("requirement_files")
     uploaded_images = request.files.getlist("image_files")
-    output_format = request.form.get("output_format", "both")
+    # 兼容旧默认值 both：归一为 excel+word，避免落入空导出分支
+    output_format = request.form.get("output_format", "excel+word").strip() or "excel+word"
+    if output_format == "both":
+        output_format = "excel+word"
     min_cases_raw = request.form.get("min_cases", "300").strip()
 
     generation_mode = request.form.get("generation_mode", "smart")
@@ -307,6 +484,93 @@ def generate():
     )
 
 
+@app.post("/import-cases")
+def import_cases_route():
+    uploaded_file = request.files.get("import_file")
+    enable_review = request.form.get("enable_review_import") == "on"
+    enable_auto_fix = request.form.get("enable_auto_fix_import") == "on"
+    requirement_context = request.form.get("import_context", "").strip()
+
+    llm_env_config = load_llm_config()
+    llm_available = llm_env_config.api_key is not None and len(llm_env_config.api_key) > 10
+
+    if not uploaded_file or not uploaded_file.filename:
+        return render_template("index.html", active_tab="import", import_error="请上传用例文件。", llm_available=llm_available)
+
+    ext = Path(uploaded_file.filename).suffix.lower()
+    if ext not in {".csv", ".xlsx", ".xlsm"}:
+        return render_template("index.html", active_tab="import", import_error=f"不支持的文件格式: {ext}，仅支持 .csv/.xlsx", llm_available=llm_available)
+
+    job_id = uuid.uuid4().hex[:12]
+    upload_dir = UPLOAD_ROOT / job_id
+    output_dir = OUTPUT_ROOT / job_id
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_name = _safe_name(uploaded_file.filename)
+    file_path = upload_dir / safe_name
+    uploaded_file.save(str(file_path))
+
+    try:
+        from .parsers.case_importer import import_cases
+        cases = import_cases(file_path)
+    except Exception as exc:
+        logger.error(f"Failed to import cases: {exc}")
+        return render_template("index.html", active_tab="import", import_error=f"导入解析失败: {exc}", llm_available=llm_available)
+
+    if not cases:
+        return render_template("index.html", active_tab="import", import_error="未从文件中解析出任何用例，请检查文件格式（应包含：用例ID、用例模块、用例名称等列）", llm_available=llm_available)
+
+    logger.info(f"Imported {len(cases)} cases from {safe_name}")
+
+    import_result = {
+        "total": len(cases),
+        "modules": list(dict.fromkeys(c.module for c in cases)),
+        "case_types": list(dict.fromkeys(c.case_type for c in cases)),
+    }
+
+    review_result = None
+    fix_summary = None
+    modified_records = []
+
+    if enable_review and len(cases) > 0:
+        review_result = _perform_review(cases, requirement_context, GenerationConfig(), llm_env_config)
+        if enable_auto_fix and review_result:
+            fixer_result = _perform_auto_fix(cases, review_result, requirement_context, GenerationConfig(), llm_env_config)
+            cases, fix_summary, modified_records = fixer_result
+
+    xlsx_path = output_dir / "imported_cases.xlsx"
+    csv_path = output_dir / "imported_cases.csv"
+    export_cases_to_excel(cases, xlsx_path)
+    export_cases_to_csv(cases, csv_path)
+
+    download_items = [
+        {"name": "imported_cases.xlsx", "url": f"/download/{job_id}/imported_cases.xlsx"},
+        {"name": "imported_cases.csv", "url": f"/download/{job_id}/imported_cases.csv"},
+    ]
+
+    projects = []
+    if HAS_KNOWLEDGE:
+        try:
+            ks = get_knowledge_service()
+            projects = ks.list_projects()
+        except Exception:
+            pass
+
+    return render_template(
+        "index.html",
+        active_tab="import",
+        import_success=f"成功导入 {len(cases)} 条测试用例{'，已执行评审' if review_result else ''}{'，' + fix_summary if fix_summary else ''}",
+        import_result=import_result,
+        import_review_result=review_result,
+        import_modified_cases=modified_records,
+        import_downloads=download_items,
+        llm_available=llm_available,
+        projects=projects,
+        has_knowledge=HAS_KNOWLEDGE,
+    )
+
+
 def _perform_review(
     cases: list,
     requirement_context: str,
@@ -314,7 +578,7 @@ def _perform_review(
     llm_env_config,
 ) -> ReviewResult:
     """执行用例评审"""
-    from .llm.client import LLMClient, LLMConfig
+    from .llm.client import LLMConfig, get_shared_llm_client
     from .review.reviewer import TestCaseReviewer
 
     if not llm_env_config.api_key:
@@ -327,7 +591,7 @@ def _perform_review(
         api_key=llm_env_config.api_key,
         base_url=llm_env_config.base_url,
     )
-    llm_client = LLMClient(llm_config)
+    llm_client = get_shared_llm_client(llm_config)
 
     reviewer = TestCaseReviewer(llm_client)
 
@@ -352,7 +616,7 @@ def _perform_auto_fix(
     llm_env_config,
 ) -> tuple[list, str, list]:
     """执行自动修复"""
-    from .llm.client import LLMClient, LLMConfig
+    from .llm.client import LLMConfig, get_shared_llm_client
     from .review.auto_fixer import AutoFixer
 
     llm_client = None
@@ -363,7 +627,7 @@ def _perform_auto_fix(
             api_key=llm_env_config.api_key,
             base_url=llm_env_config.base_url,
         )
-        llm_client = LLMClient(llm_config)
+        llm_client = get_shared_llm_client(llm_config)
 
     fixer = AutoFixer(llm_client)
 
@@ -387,7 +651,10 @@ def generate_stream():
     project_id = request.form.get("project_id", "").strip()
     uploaded_docs = request.files.getlist("requirement_files")
     uploaded_images = request.files.getlist("image_files")
-    output_format = request.form.get("output_format", "both")
+    # 兼容旧默认值 both：归一为 excel+word，避免落入空导出分支
+    output_format = request.form.get("output_format", "excel+word").strip() or "excel+word"
+    if output_format == "both":
+        output_format = "excel+word"
     min_cases_raw = request.form.get("min_cases", "300").strip()
     generation_mode = request.form.get("generation_mode", "smart")
     resume_job_id = request.form.get("resume_job_id", "").strip()
@@ -537,6 +804,27 @@ def generate_stream():
                 })
                 return
 
+            if state.is_paused():
+                yield format_sse("paused", {
+                    "job_id": job_id,
+                    "message": "生成已暂停，点击继续按钮恢复...",
+                    "cases_count": len(cases),
+                })
+                from .generators.streaming import _wait_while_paused
+                yield from _wait_while_paused(state)
+                if state.is_cancelled():
+                    yield format_sse("cancelled", {
+                        "job_id": job_id,
+                        "cases_count": len(cases),
+                        "message": "生成已取消",
+                    })
+                    return
+                yield format_sse("resumed", {
+                    "job_id": job_id,
+                    "message": "继续生成...",
+                    "cases_count": len(cases),
+                })
+
             if not cases:
                 yield format_sse("error", {
                     "job_id": job_id,
@@ -576,6 +864,26 @@ def generate_stream():
                     "message": "生成已取消",
                 })
                 return
+
+            if state.is_paused():
+                yield format_sse("paused", {
+                    "job_id": job_id,
+                    "message": "用例已生成，输出中暂停，点击继续按钮恢复...",
+                    "cases_count": len(cases),
+                })
+                from .generators.streaming import _wait_while_paused
+                yield from _wait_while_paused(state)
+                if state.is_cancelled():
+                    yield format_sse("cancelled", {
+                        "job_id": job_id, "cases_count": len(cases),
+                        "message": "生成已取消",
+                    })
+                    return
+                yield format_sse("resumed", {
+                    "job_id": job_id,
+                    "message": "继续生成...",
+                    "cases_count": len(cases),
+                })
 
             yield format_sse("complete", {
                 "job_id": job_id,
@@ -618,6 +926,38 @@ def cancel_generation():
     state = get_state(job_id)
     if state:
         state.cancel()
+        return jsonify({"success": True, "job_id": job_id})
+    return jsonify({"error": "任务不存在"}), 404
+
+
+@app.post("/pause-generation")
+def pause_generation():
+    """暂停生成任务"""
+    data = request.get_json() or {}
+    job_id = data.get("job_id", "")
+    if not job_id:
+        return jsonify({"error": "未提供 job_id"}), 400
+
+    from .generators.streaming import get_state
+    state = get_state(job_id)
+    if state:
+        state.pause()
+        return jsonify({"success": True, "job_id": job_id})
+    return jsonify({"error": "任务不存在"}), 404
+
+
+@app.post("/resume-generation")
+def resume_generation():
+    """继续生成任务"""
+    data = request.get_json() or {}
+    job_id = data.get("job_id", "")
+    if not job_id:
+        return jsonify({"error": "未提供 job_id"}), 400
+
+    from .generators.streaming import get_state
+    state = get_state(job_id)
+    if state:
+        state.resume()
         return jsonify({"success": True, "job_id": job_id})
     return jsonify({"error": "任务不存在"}), 404
 
@@ -767,14 +1107,14 @@ def generate_code():
         generator = AutomationCodeGenerator()
 
         if generation_mode == "smart" and llm_available:
-            from .llm.client import LLMClient, LLMConfig
+            from .llm.client import LLMConfig, get_shared_llm_client
             llm_config = LLMConfig(
                 provider=llm_env_config.provider,
                 model_name=llm_env_config.model_name,
                 api_key=llm_env_config.api_key,
                 base_url=llm_env_config.base_url,
             )
-            llm_client = LLMClient(llm_config)
+            llm_client = get_shared_llm_client(llm_config)
             result = generator.generate_code_with_llm(
                 combined_ui, page_url, page_name, llm_client,
                 project_context=project_context,
@@ -827,11 +1167,18 @@ def generate_code():
 
 @app.get("/download/<job_id>/<filename>")
 def download(job_id: str, filename: str):
-    if not job_id.isalnum():
+    # 会话ID允许字母数字与连字符（agent 会话常见 e2e-xxx 形式），仍禁止路径分隔符
+    if not job_id or not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
         abort(404)
     safe_filename = _safe_name(filename)
-    target = OUTPUT_ROOT / job_id / safe_filename
-    if not target.exists() or not target.is_file():
+    if not safe_filename:
+        abort(404)
+    candidates = [
+        OUTPUT_ROOT / job_id / safe_filename,
+        OUTPUT_ROOT / "agent" / job_id / safe_filename,
+    ]
+    target = next((c for c in candidates if c.exists() and c.is_file()), None)
+    if target is None:
         abort(404)
     return send_file(target, as_attachment=True, download_name=safe_filename)
 
@@ -915,14 +1262,14 @@ def analyze_ui_vision():
                     has_knowledge=HAS_KNOWLEDGE,
                     active_tab="vision",
                 )
-            from .llm.client import LLMClient, LLMConfig
+            from .llm.client import LLMConfig, get_shared_llm_client
             llm_config = LLMConfig(
                 provider=llm_env_config.provider,
                 model_name=llm_env_config.model_name,
                 api_key=llm_env_config.api_key,
                 base_url=llm_env_config.base_url,
             )
-            llm_client = LLMClient(llm_config)
+            llm_client = get_shared_llm_client(llm_config)
 
             generator = UIInteractionGenerator()
             if len(saved_images) == 1:
@@ -980,14 +1327,14 @@ def analyze_ui_vision():
                     has_knowledge=HAS_KNOWLEDGE,
                     active_tab="vision",
                 )
-            from .llm.client import LLMClient, LLMConfig
+            from .llm.client import LLMConfig, get_shared_llm_client
             llm_config = LLMConfig(
                 provider=llm_env_config.provider,
                 model_name=llm_env_config.model_name,
                 api_key=llm_env_config.api_key,
                 base_url=llm_env_config.base_url,
             )
-            llm_client = LLMClient(llm_config)
+            llm_client = get_shared_llm_client(llm_config)
 
             generator = UIInteractionGenerator()
             cv_result = generator.analyze(saved_images[0])
@@ -1354,10 +1701,174 @@ def api_delete_project(project_id: str):
         return jsonify({"error": str(e)}), 500
 
 
+# ========== 智能体 Agent ==========
+
+AGENT_UPLOAD_ROOT = UPLOAD_ROOT / "agent"
+AGENT_OUTPUT_ROOT = OUTPUT_ROOT / "agent"
+
+
+def _sse_event(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _build_agent_llm_client(llm_env):
+    from .llm.client import LLMConfig, get_shared_llm_client
+
+    if not getattr(llm_env, "api_key", None):
+        return None
+    return get_shared_llm_client(
+        LLMConfig(
+            provider=llm_env.provider,
+            model_name=llm_env.model_name,
+            api_key=llm_env.api_key,
+            base_url=llm_env.base_url,
+            vision_provider=llm_env.vision_provider,
+            vision_model_name=llm_env.vision_model_name,
+            vision_api_key=llm_env.vision_api_key,
+            vision_base_url=llm_env.vision_base_url,
+        )
+    )
+
+
+def _ingest_agent_files(session, files) -> list:
+    """保存上传文件并解析到会话需求上下文，返回已保存文件路径列表。"""
+    from .parsers.image_parser import extract_text_from_file
+
+    saved: list[str] = []
+    for f in files:
+        if not f or not f.filename:
+            continue
+        is_valid, _ = validate_upload_file(f)
+        if not is_valid:
+            continue
+        safe = _safe_name(f.filename)
+        if not safe:
+            continue
+        target = session.upload_dir / safe
+        f.save(str(target))
+        saved.append(str(target))
+
+    if saved:
+        chunks = []
+        for path in saved:
+            try:
+                chunks.append(extract_text_from_file(Path(path)))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"智能体解析文件失败 {path}: {exc}")
+        joined = "\n\n".join(c for c in chunks if c and c.strip())
+        if joined:
+            session.requirement_text = (session.requirement_text + "\n\n" + joined).strip()
+            for path in saved:
+                if path not in session.source_files:
+                    session.source_files.append(path)
+    return saved
+
+
+@app.post("/agent-chat")
+def agent_chat():
+    """智能体对话（SSE 流式返回工具调用与回复）"""
+    session_id = request.form.get("session_id", "").strip() or uuid.uuid4().hex[:12]
+    message = request.form.get("message", "").strip()
+    uploaded = request.files.getlist("agent_files")
+
+    llm_env = load_llm_config()
+    session = get_or_create_session(session_id, AGENT_UPLOAD_ROOT, AGENT_OUTPUT_ROOT)
+    if not session.llm_provider:
+        session.llm_provider = getattr(llm_env, "provider", "")
+        session.llm_model = getattr(llm_env, "model_name", "")
+
+    saved_files = _ingest_agent_files(session, uploaded)
+
+    if not message:
+        if saved_files:
+            message = f"我已上传文件（服务器路径：{', '.join(saved_files)}），请解析并生成测试用例。"
+        else:
+            message = "你好"
+
+    llm_client = _build_agent_llm_client(llm_env)
+
+    def generate():
+        events: "queue.Queue[tuple]" = queue.Queue()
+        yield _sse_event("session", {"session_id": session_id})
+
+        def emit(event_type: str, data: dict) -> None:
+            events.put((event_type, data))
+
+        agent = TestAgent(llm_client, llm_env)
+
+        def worker() -> None:
+            try:
+                # 同一会话串行执行，避免并发运行导致消息交错
+                with session.lock:
+                    agent.run(session, message, emit)
+                    session.persist()
+            except Exception as exc:  # noqa: BLE001
+                logger.error(f"Agent 运行失败: {exc}")
+                emit("error", {"error": str(exc)})
+            finally:
+                events.put(("done", {}))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+        while True:
+            event_type, data = events.get()
+            if event_type == "done":
+                yield _sse_event("done", {})
+                break
+            yield _sse_event(event_type, data)
+
+    return Response(
+        stream_with_context(generate()),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+@app.get("/agent-history")
+def agent_history():
+    """查询智能体会话的历史对话与进度（页面刷新后恢复用）"""
+    session_id = (request.args.get("session_id") or "").strip()
+    if not session_id:
+        return jsonify({"exists": False, "error": "缺少 session_id"}), 400
+
+    session = get_or_create_session(session_id, AGENT_UPLOAD_ROOT, AGENT_OUTPUT_ROOT)
+    summary = session.status_summary()
+    if not session.messages and not session.cases and not session.requirement_text:
+        return jsonify({"exists": False, "session_id": session_id})
+
+    return jsonify({
+        "exists": True,
+        "session_id": session_id,
+        "messages": session.chat_messages(),
+        "status": summary,
+    })
+
+
+@app.post("/agent-reset")
+def agent_reset():
+    """重置智能体会话"""
+    body = request.get_json(silent=True) or {}
+    session_id = (
+        request.form.get("session_id")
+        or body.get("session_id")
+        or request.args.get("session_id")
+        or ""
+    ).strip()
+    if not session_id:
+        return jsonify({"success": False, "error": "缺少 session_id"}), 400
+    remove_session(session_id)
+    return jsonify({"success": True})
+
+
 def main() -> None:
     setup_logging()
     UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
+    start_periodic_cleanup()
     logger.info("Starting web server on http://0.0.0.0:5000")
     app.run(host="0.0.0.0", port=5000, debug=False)
 

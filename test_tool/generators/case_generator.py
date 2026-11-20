@@ -627,22 +627,38 @@ def parse_requirement_path(
     """
     effective_cfg = cfg or GenerationConfig()
 
+    def _progress(stage: str, current: int, total: int, message: str) -> None:
+        cb = effective_cfg.progress_callback
+        if cb is not None:
+            try:
+                cb(stage, current, total, message)
+            except Exception:  # noqa: BLE001
+                pass
+
     if use_llm and effective_cfg.llm_config.enabled and effective_cfg.llm_config.api_key:
         return generate_with_llm(path, effective_cfg, min_cases, project_id)
 
-    return _generate_with_template(path, min_cases, effective_cfg)
+    _progress("parsing", 0, 0, "正在解析需求文件...")
+    cases = _generate_with_template(path, min_cases, effective_cfg)
+    _progress("generating", 1, 1, f"模板模式生成完成，共 {len(cases)} 条")
+    return cases
 
 
 def _generate_with_template(
     path: Path,
     min_cases: int,
     cfg: GenerationConfig,
+    pre_sections: Optional[List[RequirementSection]] = None,
 ) -> List[TestCase]:
-    """使用模板方式生成用例（原有逻辑 + 视觉增强）。"""
+    """使用模板方式生成用例（原有逻辑 + 视觉增强）。
+
+    pre_sections：调用方已解析的需求章节，提供时跳过文本重新解析（图片仍需处理）。
+    """
     from ..ocr.multimodal_vision import MultimodalVisionAnalyzer
 
     all_cases: List[TestCase] = []
     image_paths: List[Path] = []
+    sections_done = False
 
     for one_file in _iter_supported_files(path):
         logger.info("Processing file: " + str(one_file))
@@ -653,6 +669,15 @@ def _generate_with_template(
             all_cases.extend(ui_cases)
             logger.info("Generated " + str(len(ui_cases)) + " UI element test cases from " + str(one_file))
             image_paths.append(one_file)
+            continue
+
+        # 已有解析结果时跳过重复解析
+        if pre_sections is not None and not sections_done:
+            file_cases = sections_to_test_cases(pre_sections, cfg)
+            all_cases.extend(file_cases)
+            logger.info("Generated " + str(len(file_cases)) + " test cases from pre-parsed sections")
+            sections_done = True
+            continue
 
         text = extract_text_from_file(one_file)
         if text.strip():
@@ -663,7 +688,7 @@ def _generate_with_template(
 
     if image_paths and cfg.llm_config.api_key:
         try:
-            from ..llm.client import LLMClient, LLMConfig
+            from ..llm.client import LLMConfig, get_shared_llm_client
 
             llm_config = LLMConfig(
                 provider=cfg.llm_config.provider,
@@ -679,7 +704,7 @@ def _generate_with_template(
             if not llm_config.has_vision_model:
                 logger.info("No vision model configured, skipping vision analysis")
             else:
-                llm_client = LLMClient(llm_config)
+                llm_client = get_shared_llm_client(llm_config)
                 vision_analyzer = MultimodalVisionAnalyzer(llm_client=llm_client)
 
                 for img_path in image_paths:
@@ -715,7 +740,7 @@ def _generate_cases_from_vision_test_points(
     """从视觉分析提取的测试点生成测试用例"""
     from .test_point_analyzer import TestPoint
     from .smart_generator import SmartCaseGenerator, GenerationContext
-    from ..llm.client import LLMClient, LLMConfig
+    from ..llm.client import LLMConfig, get_shared_llm_client
 
     if not test_points:
         return []
@@ -729,7 +754,7 @@ def _generate_cases_from_vision_test_points(
         api_key=cfg.llm_config.api_key,
         base_url=cfg.llm_config.base_url,
     )
-    llm_client = LLMClient(llm_config)
+    llm_client = get_shared_llm_client(llm_config)
     generator = SmartCaseGenerator(llm_client)
 
     all_cases: List[TestCase] = []
@@ -790,6 +815,15 @@ def _generate_cases_from_vision_test_points_template(
     return cases
 
 
+def _copy_cfg_with_callback(cfg: GenerationConfig, progress_cb) -> GenerationConfig:
+    """浅拷贝配置并注入进度回调（不影响原配置对象）。"""
+    import copy
+
+    new_cfg = copy.copy(cfg)
+    new_cfg.progress_callback = progress_cb
+    return new_cfg
+
+
 def generate_with_llm(
     path: Path,
     cfg: GenerationConfig,
@@ -804,11 +838,21 @@ def generate_with_llm(
         min_cases: 最少用例数
         project_id: 项目ID（用于知识库检索）
     """
-    from ..llm.client import LLMClient, LLMConfig
+    from ..llm.client import LLMConfig, get_shared_llm_client
     from ..llm.config_loader import load_llm_config_from_env
     from .test_point_analyzer import TestPointAnalyzer
     from .smart_generator import SmartCaseGenerator
     from ..ocr.multimodal_vision import MultimodalVisionAnalyzer
+
+    def _progress(stage: str, current: int, total: int, message: str) -> None:
+        cb = cfg.progress_callback
+        if cb is not None:
+            try:
+                cb(stage, current, total, message)
+            except Exception:  # noqa: BLE001
+                pass  # 进度回调失败不影响生成
+
+    _progress("parsing", 0, 0, "正在解析需求文件...")
 
     llm_config = LLMConfig(
         provider=cfg.llm_config.provider,
@@ -817,6 +861,7 @@ def generate_with_llm(
         base_url=cfg.llm_config.base_url,
         max_tokens=cfg.llm_config.max_tokens,
         temperature=cfg.llm_config.temperature,
+        max_workers=getattr(cfg.llm_config, "max_workers", 4),
         vision_provider=getattr(cfg.llm_config, 'vision_provider', None),
         vision_model_name=getattr(cfg.llm_config, 'vision_model_name', None),
         vision_api_key=getattr(cfg.llm_config, 'vision_api_key', None),
@@ -833,13 +878,14 @@ def generate_with_llm(
         logger.warning("LLM API key not configured, falling back to template generation")
         return _generate_with_template(path, min_cases, cfg)
 
-    llm_client = LLMClient(llm_config)
+    llm_client = get_shared_llm_client(llm_config)
 
     all_sections: List[RequirementSection] = []
     ui_results: dict[str, UIAnalysisResult] = {}
     image_paths: List[Path] = []
 
-    for one_file in _iter_supported_files(path):
+    files = list(_iter_supported_files(path))
+    for one_file in files:
         logger.info("Processing file for LLM: " + str(one_file))
 
         if is_image_file(one_file):
@@ -856,20 +902,29 @@ def generate_with_llm(
     if image_paths and llm_client:
         vision_config = llm_config.get_vision_config()
         if llm_config.has_vision_model:
-            vision_llm_client = LLMClient(vision_config)
-            vision_analyzer = MultimodalVisionAnalyzer(llm_client=vision_llm_client)
-            for img_path in image_paths:
+            from ..ocr.multimodal_vision import MultimodalVisionAnalyzer
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+
+            def _extract_vision_points(img_path):
+                vision_llm_client = get_shared_llm_client(vision_config)
+                vision_analyzer = MultimodalVisionAnalyzer(llm_client=vision_llm_client)
                 module_name = img_path.stem
                 try:
-                    v_points = vision_analyzer.extract_test_points(
-                        img_path, module_name=module_name,
-                    )
-                    vision_test_points.extend(v_points)
-                    logger.info(
-                        f"Extracted {len(v_points)} test points from vision analysis of {img_path.name}"
-                    )
+                    return vision_analyzer.extract_test_points(img_path, module_name=module_name)
                 except Exception as exc:
                     logger.warning(f"Vision test point extraction failed for {img_path.name}: {exc}")
+                    return []
+
+            with ThreadPoolExecutor(max_workers=min(llm_config.max_workers, len(image_paths))) as executor:
+                futures = {executor.submit(_extract_vision_points, img): img for img in image_paths}
+                for future in as_completed(futures):
+                    img = futures[future]
+                    try:
+                        v_points = future.result()
+                        vision_test_points.extend(v_points)
+                        logger.info(f"Extracted {len(v_points)} test points from vision analysis of {img.name}")
+                    except Exception as exc:
+                        logger.warning(f"Vision analysis failed for {img.name}: {exc}")
         else:
             logger.info("No vision model configured, skipping vision-based test point extraction")
 
@@ -880,9 +935,10 @@ def generate_with_llm(
     text_test_points = []
     module_analyses: dict = {}
     if all_sections:
+        _progress("analyzing", 0, len(all_sections), f"正在分析 {len(all_sections)} 个章节的测试点...")
         analyzer = TestPointAnalyzer(llm_client)
-        text_test_points, module_analyses = analyzer.analyze_all_sections(
-            all_sections, ui_results
+        text_test_points, module_analyses = analyzer.analyze_all_sections_parallel(
+            all_sections, ui_results, max_workers=llm_config.max_workers
         )
         logger.info(f"Analyzed {len(text_test_points)} text test points")
 
@@ -891,11 +947,20 @@ def generate_with_llm(
     logger.info(f"Total test points after merge: {len(all_test_points)}")
 
     generator = SmartCaseGenerator(llm_client)
-    cases = generator.generate_for_all_points(all_test_points, all_sections, cfg, module_analyses, project_id)
+
+    def _gen_progress(current: int, message: str) -> None:
+        _progress("generating", current, len(all_test_points), message)
+
+    gen_cfg = _copy_cfg_with_callback(cfg, _gen_progress)
+    cases = generator.generate_for_all_points_parallel(
+        all_test_points, all_sections, gen_cfg, module_analyses, project_id,
+        max_workers=llm_config.max_workers,
+    )
+    _progress("generating", len(all_test_points), len(all_test_points), "用例生成完成")
 
     if len(cases) < min_cases:
         logger.info(f"Generated {len(cases)} cases, below minimum {min_cases}")
-        template_cases = _generate_with_template(path, min_cases - len(cases), cfg)
+        template_cases = _generate_with_template(path, min_cases - len(cases), cfg, pre_sections=all_sections)
         cases.extend(template_cases)
 
     for i, c in enumerate(cases, start=1):

@@ -190,6 +190,8 @@ class CodeGenerationResult:
     integration_instructions: List[str] = field(default_factory=list)
     imports_to_add: List[str] = field(default_factory=list)
     files_to_modify: List[str] = field(default_factory=list)
+    # 每条用例在整体回归脚本中的方法映射；元素结构：case_id/module/name/method_name
+    case_methods: List[Dict[str, str]] = field(default_factory=list)
 
 
 @dataclass

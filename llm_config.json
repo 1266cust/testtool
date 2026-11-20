@@ -1,8 +1,10 @@
 {
   "provider": "deepseek",
-  "model_name": "deepseek-v4-pro",
-  "api_key": "sk-GzUcuJah14V0A3a70Znsk49x72OVnk3dsiOoGktAZjt8U89E",
+  "model_name": "glm-5.3-flash",
+  "api_key": null,
   "base_url": "https://tokens.tingyutech.cn/v1",
-  "max_tokens": 4096,
-  "temperature": 0.7
+  "max_tokens": 32768,
+  "temperature": 0.7,
+  "max_workers": 4,
+  "reasoning_effort": "high"
 }

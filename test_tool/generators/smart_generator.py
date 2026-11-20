@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..llm.client import LLMClient
 from ..llm.prompts import PromptManager
@@ -132,6 +133,82 @@ class SmartCaseGenerator:
         deduplicated = self._remove_duplicates(all_cases)
 
         logger.info(f"Total cases after deduplication: {len(deduplicated)}")
+        return deduplicated
+
+    def generate_for_all_points_parallel(
+        self,
+        test_points: List[TestPoint],
+        sections: List[RequirementSection],
+        cfg: GenerationConfig,
+        module_analyses: Optional[Dict[str, ModuleAnalysis]] = None,
+        project_id: str = "",
+        max_workers: int = 4,
+    ) -> List[TestCase]:
+        """并行生成所有测试点的用例"""
+        all_cases: List[TestCase] = []
+        case_index = 1
+
+        section_map = {s.title: s for s in sections}
+        knowledge_service = self._get_knowledge_service()
+
+        def _build_context(point: TestPoint) -> GenerationContext:
+            related_section = self._find_related_section(point, section_map)
+            requirement_context = ""
+            if related_section:
+                requirement_context = "\n".join(related_section.content)
+
+            knowledge_context = ""
+            if knowledge_service and project_id:
+                try:
+                    search_query = f"{point.point_name} {requirement_context[:200]}"
+                    knowledge_context = knowledge_service.get_project_context(
+                        project_id=project_id,
+                        requirement_text=search_query,
+                        top_k=3,
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to retrieve knowledge: {e}")
+
+            return GenerationContext(
+                module_name=point.module_name,
+                test_point=point,
+                requirement_context=requirement_context,
+                system_config=cfg,
+                knowledge_context=knowledge_context,
+            )
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_point = {}
+            for point in test_points:
+                context = _build_context(point)
+                future = executor.submit(self.generate_for_test_point, context)
+                future_to_point[future] = point
+
+            for future in as_completed(future_to_point):
+                point = future_to_point[future]
+                try:
+                    cases = future.result()
+                except Exception as e:
+                    logger.error(f"Failed to generate cases for {point.point_name}: {e}")
+                    context = _build_context(point)
+                    cases = self._fallback_case(context)
+
+                for case in cases:
+                    case.case_id = f"TC-{case_index:06d}"
+                    case_index += 1
+                    all_cases.append(case)
+
+                # 逐点进度回调
+                cb = getattr(cfg, "progress_callback", None)
+                if cb is not None:
+                    try:
+                        cb("generating", len(all_cases), len(test_points),
+                           f"测试点 {point.point_name} 完成，已生成 {len(cases)} 条")
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        deduplicated = self._remove_duplicates(all_cases)
+        logger.info(f"Total cases after parallel deduplication: {len(deduplicated)}")
         return deduplicated
 
     def _parse_cases(

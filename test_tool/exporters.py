@@ -25,6 +25,29 @@ THUMBNAIL_PNG = (
 )
 
 
+import re
+
+_XML_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _sanitize_xml(text: str) -> str:
+    return _XML_INVALID.sub("", text)
+
+
+def _sanitize_case(c: TestCase) -> TestCase:
+    return TestCase(
+        case_id=c.case_id,
+        module=_sanitize_xml(c.module),
+        name=_sanitize_xml(c.name),
+        acceptance_purpose=_sanitize_xml(c.acceptance_purpose),
+        preconditions=_sanitize_xml(c.preconditions),
+        steps=_sanitize_xml(c.steps),
+        expected_result=_sanitize_xml(c.expected_result),
+        case_type=_sanitize_xml(c.case_type),
+        priority=_sanitize_xml(c.priority),
+    )
+
+
 def _with_timestamp_suffix(path: Path) -> Path:
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     return path.with_name(f"{path.stem}_{ts}{path.suffix}")
@@ -51,6 +74,7 @@ def export_cases_to_excel(cases: List[TestCase], path: Path) -> Path:
     ws.append(HEADERS)
 
     for c in cases:
+        c = _sanitize_case(c)
         ws.append(
             [
                 c.case_id,
@@ -167,6 +191,7 @@ def export_cases_to_word(cases: List[TestCase], path: Path, title: str = "测试
 
     module_groups: OrderedDict[str, List[TestCase]] = OrderedDict()
     for c in cases:
+        c = _sanitize_case(c)
         module_groups.setdefault(c.module, []).append(c)
 
     toc_heading = doc.add_heading("目录", level=1)
@@ -223,7 +248,7 @@ def export_cases_to_word(cases: List[TestCase], path: Path, title: str = "测试
                 value = getattr(c, field_name, "")
                 if isinstance(value, list):
                     value = "\n".join(f"{j+1}. {v}" for j, v in enumerate(value)) if value else ""
-                add_field_row(table, i, display_name, value)
+                add_field_row(table, i, display_name, _sanitize_xml(value))
 
             doc.add_paragraph()
 
@@ -241,14 +266,14 @@ def export_cases_to_csv(cases: List[TestCase], path: Path) -> Path:
     rows = [
         [
             c.case_id,
-            c.module,
-            c.name,
-            c.acceptance_purpose,
-            c.preconditions,
-            c.steps,
-            c.expected_result,
-            c.case_type,
-            c.priority,
+            _sanitize_xml(c.module),
+            _sanitize_xml(c.name),
+            _sanitize_xml(c.acceptance_purpose),
+            _sanitize_xml(c.preconditions),
+            _sanitize_xml(c.steps),
+            _sanitize_xml(c.expected_result),
+            _sanitize_xml(c.case_type),
+            _sanitize_xml(c.priority),
         ]
         for c in cases
     ]
@@ -287,6 +312,7 @@ def export_cases_to_xmind(cases: List[TestCase], path: Path, root_title: str) ->
 
     modules: dict = {}
     for c in cases:
+        c = _sanitize_case(c)
         modules.setdefault(c.module, {}).setdefault(c.case_type, []).append(c)
 
     module_topics: List[dict] = []
@@ -404,6 +430,7 @@ def export_cases_to_freemind(cases: List[TestCase], path: Path, root_title: str)
 
     modules = {}
     for c in cases:
+        c = _sanitize_case(c)
         modules.setdefault(c.module, {}).setdefault(c.case_type, []).append(c)
 
     for module_name, sub_map in modules.items():

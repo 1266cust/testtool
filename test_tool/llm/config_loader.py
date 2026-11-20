@@ -45,8 +45,10 @@ def load_llm_config_from_file(config_path: Optional[Path] = None) -> Optional[LL
                 model_name=data.get("model_name", "deepseek-chat"),
                 api_key=data.get("api_key"),
                 base_url=data.get("base_url"),
-                max_tokens=int(data.get("max_tokens", 4096)),
+                max_tokens=int(data.get("max_tokens", 32768)),
                 temperature=float(data.get("temperature", 0.7)),
+                max_workers=max(1, int(data.get("max_workers", 4))),
+                reasoning_effort=data.get("reasoning_effort"),
                 vision_provider=data.get("vision_provider"),
                 vision_model_name=data.get("vision_model_name"),
                 vision_api_key=data.get("vision_api_key"),
@@ -85,13 +87,31 @@ def load_llm_config_from_env_file(env_path: Path) -> Optional[LLMConfig]:
             model_name=config_map.get("LLM_MODEL", "deepseek-chat"),
             api_key=config_map.get("LLM_API_KEY"),
             base_url=config_map.get("LLM_BASE_URL"),
-            max_tokens=int(config_map.get("LLM_MAX_TOKENS", "4096")),
+            max_tokens=int(config_map.get("LLM_MAX_TOKENS", "32768")),
             temperature=float(config_map.get("LLM_TEMPERATURE", "0.7")),
+            max_workers=max(1, int(config_map.get("LLM_MAX_WORKERS", "4"))),
+            reasoning_effort=config_map.get("LLM_REASONING_EFFORT") or None,
+            vision_provider=config_map.get("LLM_VISION_PROVIDER"),
+            vision_model_name=config_map.get("LLM_VISION_MODEL"),
+            vision_api_key=config_map.get("LLM_VISION_API_KEY"),
+            vision_base_url=config_map.get("LLM_VISION_BASE_URL"),
         )
 
     except Exception as e:
         print(f"加载.env文件失败: {e}")
         return None
+
+
+def find_env_file() -> Optional[Path]:
+    """查找 .env 文件（项目根目录 > 当前工作目录）"""
+    candidates = [
+        Path(__file__).resolve().parents[2] / ENV_FILE_NAME,
+        Path.cwd() / ENV_FILE_NAME,
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
 
 
 def load_llm_config_from_env() -> LLMConfig:
@@ -101,22 +121,38 @@ def load_llm_config_from_env() -> LLMConfig:
         model_name=os.environ.get("LLM_MODEL", "deepseek-chat"),
         api_key=os.environ.get("LLM_API_KEY"),
         base_url=os.environ.get("LLM_BASE_URL"),
-        max_tokens=int(os.environ.get("LLM_MAX_TOKENS", "4096")),
+        max_tokens=int(os.environ.get("LLM_MAX_TOKENS", "32768")),
         temperature=float(os.environ.get("LLM_TEMPERATURE", "0.7")),
+        max_workers=max(1, int(os.environ.get("LLM_MAX_WORKERS", "4"))),
+        reasoning_effort=os.environ.get("LLM_REASONING_EFFORT") or None,
+        vision_provider=os.environ.get("LLM_VISION_PROVIDER"),
+        vision_model_name=os.environ.get("LLM_VISION_MODEL"),
+        vision_api_key=os.environ.get("LLM_VISION_API_KEY"),
+        vision_base_url=os.environ.get("LLM_VISION_BASE_URL"),
     )
 
 
 def load_llm_config() -> LLMConfig:
-    """加载LLM配置，优先级：配置文件 > 环境变量"""
-    # 优先从配置文件加载
-    file_config = load_llm_config_from_file()
-    if file_config and file_config.api_key:
-        return file_config
+    """加载LLM配置，优先级：.env文件 / 环境变量 > llm_config.json
 
-    # 其次从环境变量加载
+    密钥等敏感信息应放在 .env（不入库），llm_config.json 仅保留非敏感默认配置。
+    """
+    # 优先 .env 文件
+    env_file = find_env_file()
+    if env_file is not None:
+        env_file_config = load_llm_config_from_env_file(env_file)
+        if env_file_config and env_file_config.api_key:
+            return env_file_config
+
+    # 其次环境变量
     env_config = load_llm_config_from_env()
     if env_config.api_key:
         return env_config
+
+    # 最后配置文件（非敏感默认值）
+    file_config = load_llm_config_from_file()
+    if file_config and file_config.api_key:
+        return file_config
 
     # 返回默认配置（无API Key）
     return LLMConfig()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..llm.client import LLMClient
 from ..llm.prompts import PromptManager
@@ -102,6 +103,50 @@ class TestPointAnalyzer:
         deduplicated = self._deduplicate_points(all_points)
 
         logger.info(f"Total test points after deduplication: {len(deduplicated)}")
+        return deduplicated, module_analyses
+
+    def analyze_all_sections_parallel(
+        self,
+        sections: List[RequirementSection],
+        ui_results: Optional[Dict[str, UIAnalysisResult]] = None,
+        max_workers: int = 4,
+    ) -> tuple[List[TestPoint], Dict[str, ModuleAnalysis]]:
+        """并行分析所有章节"""
+        all_points: List[TestPoint] = []
+        module_analyses: Dict[str, ModuleAnalysis] = {}
+        point_index = 1
+        ui_results = ui_results or {}
+
+        filtered_sections = [s for s in sections if s.level <= 3]
+        if not filtered_sections:
+            return [], {}
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_section = {}
+            for section in filtered_sections:
+                ui_result = ui_results.get(section.title)
+                future = executor.submit(self.analyze_section, section, ui_result)
+                future_to_section[future] = section
+
+            for future in as_completed(future_to_section):
+                section = future_to_section[future]
+                try:
+                    points, analysis = future.result()
+                except Exception as e:
+                    logger.error(f"Failed to analyze section {section.title}: {e}")
+                    points = self._fallback_analysis(section)
+                    analysis = ModuleAnalysis(module_name=section.title)
+
+                for point in points:
+                    point.point_id = f"TP-{point_index:04d}"
+                    point.module_name = section.title
+                    point_index += 1
+                    all_points.append(point)
+
+                module_analyses[section.title] = analysis
+
+        deduplicated = self._deduplicate_points(all_points)
+        logger.info(f"Total test points after parallel deduplication: {len(deduplicated)}")
         return deduplicated, module_analyses
 
     def _parse_result(

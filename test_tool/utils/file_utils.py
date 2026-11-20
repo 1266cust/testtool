@@ -8,6 +8,7 @@ SUPPORTED_EXTENSIONS: Set[str] = {
     ".docx", ".pdf",
     ".csv", ".xlsx", ".xlsm",
     ".json",
+    ".html", ".htm",
     ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff",
 }
 
@@ -41,5 +42,7 @@ def get_file_category(path: Path) -> str:
         return "excel"
     if ext == ".json":
         return "json"
+    if ext in {".html", ".htm"}:
+        return "html"
 
     return "unknown"

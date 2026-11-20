@@ -76,6 +76,75 @@ SYSTEM_PROMPT_AUTOMATION_CODE = """你是一名专业的自动化测试工程师
 输出格式：直接输出 Python 代码，不要添加额外说明。代码用 ```python ... ``` 包裹。"""
 
 
+SYSTEM_PROMPT_CASES_TO_CODE = """你是一名专业的自动化测试工程师，擅长将手工测试用例转化为可执行的 Playwright (Python) UI 自动化测试脚本。
+
+转化原则：
+1. 使用 Page Object 模式组织代码，操作步骤抽象为页面对象方法
+2. 每条测试用例转化为一个独立的 pytest 测试方法，方法名含用例ID（如 test_tc_000001）
+3. 用例的“预置条件”对应 setup/fixture，“操作步骤”对应方法调用序列，“预期结果”对应 expect 断言
+4. 优先使用 get_by_role、get_by_label、get_by_text 等语义化定位器；无法确定定位时用注释标注 TODO
+5. 测试数据从用例步骤中提取，无法提取时使用合理占位数据并注释说明
+6. 异常/边界用例转化为对应的负向断言（如 expect 错误提示出现）
+7. 代码基于 pytest-playwright，可直接运行
+
+输出格式：直接输出 Python 代码，不要添加额外说明。代码用 ```python ... ``` 包裹。"""
+
+
+CASES_TO_CODE_USER_TEMPLATE = """
+请将以下测试用例转化为 Playwright (Python) 自动化测试脚本：
+
+【目标系统】: {system_name}
+【基础URL】: {base_url}
+
+【测试用例】（共 {cases_count} 条）:
+{cases_content}
+
+请生成完整的测试代码，要求：
+1. 每条用例一个测试方法，保留用例ID便于追溯
+2. 相似模块的用例可合并到同一个测试类
+3. 每个测试方法有清晰的 docstring（含用例名称与验收目的）
+4. 断言需覆盖用例的预期结果
+5. 无法自动化的步骤（如人工审核、第三方操作）用 pytest.mark.skip 标注并说明原因
+
+直接输出 Python 代码：
+```python
+# 在这里生成代码
+```
+"""
+
+
+SYSTEM_PROMPT_SINGLE_CASE_TO_CODE = """你是一名专业的自动化测试工程师，擅长将单条手工测试用例精细转化为 Playwright (Python) 测试方法体。
+
+你只会收到一条测试用例，请专注把这一条用例转化成高质量、可追溯的自动化步骤：
+1. 预置条件对应 setup/导航或数据准备，操作步骤按原顺序转为页面操作
+2. 预期结果逐条转为 expect 断言，不要遗漏
+3. 优先使用 get_by_role、get_by_label、get_by_text、get_by_placeholder 等语义化定位器
+4. 无法确定定位或测试数据时，使用合理占位并添加 TODO 注释说明
+5. 无法自动化的步骤（如人工审核、第三方操作）使用 pytest.skip 并说明原因
+6. 只输出方法体内部的 Python 语句，不要输出方法签名、类定义、import、代码块标记或解释文字
+7. 严禁生成与当前用例无关的页面、按钮、输入项或断言；不确定时保留原文并用 TODO 说明
+
+方法体外层由调用方负责生成，你可直接使用 page、expect、pytest、BASE_URL。"""
+
+
+SINGLE_CASE_TO_CODE_USER_TEMPLATE = """
+请只为下面这一条测试用例生成 pytest 测试方法体：
+
+【目标系统】: {system_name}
+【基础URL】: {base_url}
+
+【测试用例】:
+{case_content}
+
+输出要求：
+1. 只输出方法体内部的 Python 语句
+2. 不要输出 def、class、import、代码块标记或任何解释文字
+3. 操作步骤按用例原始顺序执行
+4. 预期结果必须转换为可验证的 expect 断言
+5. 保留用例ID对应的业务语义，便于后续追溯
+"""
+
+
 SYSTEM_PROMPT_AUTOMATION_CODE_WITH_PROJECT = """你是一名专业的自动化测试工程师，擅长使用 Playwright (Python) 编写高质量的 UI 自动化测试脚本，并能将新代码无缝集成到已有项目中。
 
 编码原则：
@@ -470,6 +539,20 @@ IMPORTS_TO_ADD:
         expected_output_format="text"
     )
 
+    GENERATE_CODE_FROM_CASES = PromptTemplate(
+        name="generate_code_from_cases",
+        system_prompt=SYSTEM_PROMPT_CASES_TO_CODE,
+        user_prompt_template=CASES_TO_CODE_USER_TEMPLATE,
+        expected_output_format="text",
+    )
+
+    GENERATE_CODE_FROM_SINGLE_CASE = PromptTemplate(
+        name="generate_code_from_single_case",
+        system_prompt=SYSTEM_PROMPT_SINGLE_CASE_TO_CODE,
+        user_prompt_template=SINGLE_CASE_TO_CODE_USER_TEMPLATE,
+        expected_output_format="text",
+    )
+
     GENERATE_VISION_INTERACTION = PromptTemplate(
         name="generate_vision_interaction",
         system_prompt=SYSTEM_PROMPT_UI_INTERACTION,
@@ -530,6 +613,8 @@ IMPORTS_TO_ADD:
             "fix_incorrect_precondition": self.FIX_INCORRECT_PRECONDITION,
             "generate_automation_code": self.GENERATE_AUTOMATION_CODE,
             "generate_automation_code_with_project": self.GENERATE_AUTOMATION_CODE_WITH_PROJECT,
+            "generate_code_from_cases": self.GENERATE_CODE_FROM_CASES,
+            "generate_code_from_single_case": self.GENERATE_CODE_FROM_SINGLE_CASE,
             "generate_vision_interaction": self.GENERATE_VISION_INTERACTION,
         }
         return templates[name]
@@ -563,6 +648,9 @@ IMPORTS_TO_ADD:
             "suggestion": "",
             "page_url": "https://example.com",
             "page_name": "page",
+            "system_name": "目标系统",
+            "base_url": "https://example.com",
+            "cases_count": 0,
             "locators_description": "",
             "project_context_info": "",
             "page_description": "",

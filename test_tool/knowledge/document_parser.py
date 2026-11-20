@@ -14,6 +14,7 @@ from ..parsers import (
     read_excel_file,
     read_csv_file,
     read_json_file,
+    read_html_file,
 )
 from ..core.logging import get_logger
 
@@ -30,6 +31,7 @@ class DocumentParser:
         ".xlsx", ".xls",
         ".csv",
         ".json",
+        ".html", ".htm",
     }
 
     def __init__(self, config: Optional[KnowledgeConfig] = None):
@@ -101,6 +103,8 @@ class DocumentParser:
                 return read_csv_file(file_path)
             elif ext == ".json":
                 return read_json_file(file_path)
+            elif ext in {".html", ".htm"}:
+                return read_html_file(file_path)
             else:
                 return ""
         except Exception as e:

@@ -16,6 +16,7 @@ class TestFileUtils:
             ".docx", ".pdf",
             ".csv", ".xlsx", ".xlsm",
             ".json",
+            ".html", ".htm",
             ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff",
         }
         assert SUPPORTED_EXTENSIONS == expected
@@ -83,6 +84,10 @@ class TestFileUtils:
 
     def test_get_file_category_json(self):
         assert get_file_category(Path("config.json")) == "json"
+
+    def test_get_file_category_html(self):
+        assert get_file_category(Path("page.html")) == "html"
+        assert get_file_category(Path("page.htm")) == "html"
 
     def test_get_file_category_unknown(self):
         assert get_file_category(Path("file.xyz")) == "unknown"

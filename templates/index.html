@@ -916,6 +916,21 @@
         padding-bottom: 4px;
         border-bottom: 1px solid #e5e7eb;
       }
+      .control-btn {
+        padding: 10px 20px;
+        border: none;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 14px;
+        font-weight: 500;
+        transition: all 0.2s;
+        color: #fff;
+      }
+      .control-btn:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
+      .control-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+      .pause-btn { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
+      .stop-btn { background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%); }
+      .resume-btn { background: linear-gradient(135deg, #10b981 0%, #059669 100%); }
     </style>
   </head>
   <body>
@@ -932,12 +947,14 @@
       </div>
 
       <div class="tab-bar">
-        <button class="tab-btn {% if active_tab != 'code' %}active{% endif %}" onclick="switchTab('cases')">用例生成</button>
+        <button class="tab-btn {% if active_tab != 'code' and active_tab != 'import' and active_tab != 'agent' %}active{% endif %}" onclick="switchTab('cases')">用例生成</button>
         <button class="tab-btn {% if active_tab == 'code' %}active{% endif %}" onclick="switchTab('code')">代码生成</button>
+        <button class="tab-btn {% if active_tab == 'import' %}active{% endif %}" onclick="switchTab('import')">用例导入</button>
+        <button class="tab-btn {% if active_tab == 'agent' %}active{% endif %}" onclick="switchTab('agent')">智能体</button>
       </div>
 
       <!-- 用例生成 Tab -->
-      <div class="tab-content {% if active_tab != 'code' %}active{% endif %}" id="tabCases">
+      <div class="tab-content {% if active_tab != 'code' and active_tab != 'import' and active_tab != 'agent' %}active{% endif %}" id="tabCases">
       <div class="chat-body" id="chatBody">
         <div class="message bot">
           <div class="avatar bot">🤖</div>
@@ -973,7 +990,11 @@
           </div>
           <div id="streamCases" style="max-height:400px; overflow-y:auto; margin-top:8px;"></div>
           <div id="streamDone" style="display:none;"></div>
-          <button id="cancelBtn" class="submit-btn" style="background:linear-gradient(135deg, #ef4444 0%, #dc2626 100%); margin-top:10px; display:none;" onclick="cancelGeneration()">取消生成</button>
+          <div id="streamControls" style="display:none; margin-top:10px; display:flex; gap:8px;">
+            <button id="pauseBtn" class="control-btn pause-btn" onclick="pauseGeneration()">暂停</button>
+            <button id="resumeBtn" class="control-btn resume-btn" onclick="resumeGeneration()" style="display:none;">继续</button>
+            <button id="stopBtn" class="control-btn stop-btn" onclick="stopGeneration()">停止</button>
+          </div>
         </div>
 
         {% if success %}
@@ -1133,7 +1154,7 @@
                     <line x1="12" y1="3" x2="12" y2="15"></line>
                   </svg>
                   上传文档
-                  <input type="file" name="requirement_files" class="file-input" id="docInput" multiple accept=".txt,.md,.markdown,.docx,.pdf,.csv,.xlsx,.xlsm,.json" onchange="handleFiles(this, 'doc')">
+                  <input type="file" name="requirement_files" class="file-input" id="docInput" multiple accept=".txt,.md,.markdown,.docx,.pdf,.csv,.xlsx,.xlsm,.json,.html,.htm" onchange="handleFiles(this, 'doc')">
                 </label>
                 <label class="upload-btn">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1184,10 +1205,10 @@
                 <div class="setting-item">
                   <label>输出格式</label>
                   <select name="output_format">
+                    <option value="word">仅 Word</option>
                     <option value="excel+word">Excel + Word</option>
                     <option value="excel">仅 Excel</option>
                     <option value="csv">仅 CSV</option>
-                    <option value="word">仅 Word</option>
                   </select>
                 </div>
                 <div class="setting-item">
@@ -1209,7 +1230,7 @@
           </div>
 
           <div class="tips">
-            支持：需求文档（txt/md/docx/pdf/xlsx）和界面截图（png/jpg）。智能生成模式下，LLM会分析需求语义并生成针对性用例；上传UI截图时，会自动通过多模态大模型识别页面元素、提取测试点并生成用例。
+            支持：需求文档（txt/md/docx/pdf/xlsx/csv/json/html）和界面截图（png/jpg）。智能生成模式下，LLM会分析需求语义并生成针对性用例；上传UI截图时，会自动通过多模态大模型识别页面元素、提取测试点并生成用例。
           </div>
         </div>
       </form>
@@ -1396,6 +1417,266 @@
           </div>
         </form>
       </div><!-- end tabCode -->
+
+      <!-- 用例导入 Tab -->
+      <div class="tab-content {% if active_tab == 'import' %}active{% endif %}" id="tabImport">
+        <form method="post" action="/import-cases" enctype="multipart/form-data" id="importForm">
+          <div class="chat-body">
+            <div class="message bot">
+              <div class="avatar bot">📥</div>
+              <div class="message-content">
+                上传已有的测试用例文件（Excel 或 CSV），系统将自动解析并支持 <strong>评审</strong> 和 <strong>自动修复</strong>。
+                <div style="margin-top: 8px; font-size: 12px; color: #9ca3af;">
+                  支持格式：<code>.xlsx</code>、<code>.csv</code>（列名需包含：用例ID、用例模块、用例名称、操作步骤、预期结果等）
+                </div>
+              </div>
+            </div>
+
+            {% if import_success %}
+            <div class="message bot">
+              <div class="avatar bot">📥</div>
+              <div class="message-content result-area">
+                <div class="result-title">{{ import_success }}</div>
+                {% if import_result %}
+                <div style="margin-top: 8px; font-size: 13px; color: #6b7280;">
+                  <div>模块：{{ import_result.modules | join('、') }}</div>
+                  <div>用例类型：{{ import_result.case_types | join('、') }}</div>
+                </div>
+                {% endif %}
+                {% if import_downloads %}
+                <div class="download-links" style="margin-top: 8px;">
+                  {% for item in import_downloads %}
+                  <a class="download-link" href="{{ item.url }}">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="7 10 12 15 17 10"></polyline>
+                      <line x1="12" y1="15" x2="12" y2="3"></line>
+                    </svg>
+                    {{ item.name }}
+                  </a>
+                  {% endfor %}
+                </div>
+                {% endif %}
+              </div>
+            </div>
+            {% endif %}
+
+            {% if import_error %}
+            <div class="message bot">
+              <div class="avatar bot">⚠️</div>
+              <div class="message-content result-area error">
+                <div class="result-title">导入失败</div>
+                <div>{{ import_error }}</div>
+              </div>
+            </div>
+            {% endif %}
+
+            {% if import_review_result %}
+            <div class="message bot">
+              <div class="avatar bot">🔍</div>
+              <div class="message-content review-area">
+                <div class="review-title">用例评审报告</div>
+                <div class="review-stats">
+                  <div class="stat-item">
+                    <span class="stat-label">综合评分</span>
+                    <span class="stat-value">{{ import_review_result.overall_score }}</span>
+                  </div>
+                  <div class="stat-item">
+                    <span class="stat-label">重复用例</span>
+                    <span class="stat-value">{{ import_review_result.redundant_cases_count }}</span>
+                  </div>
+                  <div class="stat-item">
+                    <span class="stat-label">缺失场景</span>
+                    <span class="stat-value">{{ import_review_result.missing_scenarios_count }}</span>
+                  </div>
+                </div>
+                {% if import_review_result.issues %}
+                <div class="review-issues">
+                  {% for issue in import_review_result.issues[:10] %}
+                  <div class="issue-item severity-{{ issue.severity }}">
+                    <span class="issue-case">{{ issue.case_id }}</span>
+                    <span class="issue-desc">{{ issue.description }}</span>
+                    <span class="issue-suggestion">建议：{{ issue.suggestion }}</span>
+                  </div>
+                  {% endfor %}
+                </div>
+                {% endif %}
+                {% if import_review_result.improvement_suggestions %}
+                <div style="margin-top: 12px; font-size: 13px; color: #6b7280;">
+                  <strong>改进建议：</strong>
+                  <ul style="margin: 8px 0 0 16px;">
+                    {% for suggestion in import_review_result.improvement_suggestions[:5] %}
+                    <li>{{ suggestion }}</li>
+                    {% endfor %}
+                  </ul>
+                </div>
+                {% endif %}
+              </div>
+            </div>
+            {% endif %}
+
+            {% if import_modified_cases %}
+            <div class="message bot">
+              <div class="avatar bot">🔧</div>
+              <div class="message-content modifications-area">
+                <div class="modifications-title">用例修改详情</div>
+                <div class="modifications-stats">
+                  <div class="stat-item">
+                    <span class="stat-label">修改用例数</span>
+                    <span class="stat-value">{{ import_modified_cases|length }}</span>
+                  </div>
+                </div>
+                <div class="modifications-list">
+                  {% for mod in import_modified_cases %}
+                  <div class="modification-item">
+                    <div class="mod-header">
+                      <span class="mod-case-id">{{ mod.case_id }}</span>
+                      <span class="mod-type">{{ mod.modification_type }}</span>
+                    </div>
+                    <div class="mod-summary">{{ mod.modification_summary }}</div>
+                    <details class="mod-details">
+                      <summary>查看变更对比</summary>
+                      <div class="diff-view">
+                        {% if mod.modification_type == 'vague_step' %}
+                        <div class="diff-section">
+                          <div class="diff-label">操作步骤</div>
+                          <div class="diff-original">
+                            <div class="diff-tag original-tag">原内容</div>
+                            <div class="diff-content">{{ mod.original_case.steps }}</div>
+                          </div>
+                          <div class="diff-modified">
+                            <div class="diff-tag modified-tag">修改后</div>
+                            <div class="diff-content">{{ mod.modified_case.steps }}</div>
+                          </div>
+                        </div>
+                        {% elif mod.modification_type == 'unverifiable_result' %}
+                        <div class="diff-section">
+                          <div class="diff-label">预期结果</div>
+                          <div class="diff-original">
+                            <div class="diff-tag original-tag">原内容</div>
+                            <div class="diff-content">{{ mod.original_case.expected_result }}</div>
+                          </div>
+                          <div class="diff-modified">
+                            <div class="diff-tag modified-tag">修改后</div>
+                            <div class="diff-content">{{ mod.modified_case.expected_result }}</div>
+                          </div>
+                        </div>
+                        {% elif mod.modification_type == 'incorrect_precondition' %}
+                        <div class="diff-section">
+                          <div class="diff-label">预置条件</div>
+                          <div class="diff-original">
+                            <div class="diff-tag original-tag">原内容</div>
+                            <div class="diff-content">{{ mod.original_case.preconditions }}</div>
+                          </div>
+                          <div class="diff-modified">
+                            <div class="diff-tag modified-tag">修改后</div>
+                            <div class="diff-content">{{ mod.modified_case.preconditions }}</div>
+                          </div>
+                        </div>
+                        {% endif %}
+                      </div>
+                    </details>
+                  </div>
+                  {% endfor %}
+                </div>
+              </div>
+            </div>
+            {% endif %}
+          </div>
+
+          <div class="input-area">
+            <div class="input-wrapper">
+              <div class="text-input-container">
+                <div class="file-upload-area">
+                  <label class="upload-btn">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="17 8 12 3 7 8"></polyline>
+                      <line x1="12" y1="3" x2="12" y2="15"></line>
+                    </svg>
+                    选择用例文件
+                    <input type="file" name="import_file" class="file-input" id="importFileInput" required accept=".csv,.xlsx,.xlsm" onchange="document.getElementById('importFileName').textContent = this.files.length ? this.files[0].name : ''">
+                  </label>
+                  <span id="importFileName" style="font-size: 13px; color: #6b7280;"></span>
+                </div>
+
+                <textarea
+                  class="text-input"
+                  name="import_context"
+                  placeholder="可选：输入需求上下文，用于更准确的评审（如项目背景、功能描述等）"
+                  rows="2"
+                >{{ import_context if import_context else '' }}</textarea>
+
+                <div class="settings-row" style="margin-top: 8px;">
+                  <div class="setting-item">
+                    <label>启用评审</label>
+                    <input type="checkbox" name="enable_review_import" id="enableReviewImport" checked>
+                  </div>
+                  <div class="setting-item">
+                    <label>自动修复</label>
+                    <input type="checkbox" name="enable_auto_fix_import" id="enableAutoFixImport" checked>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <button class="submit-btn" type="submit" id="importSubmitBtn">导入并处理</button>
+          </div>
+        </form>
+      </div><!-- end tabImport -->
+
+      <!-- 智能体 Tab -->
+      <div class="tab-content {% if active_tab == 'agent' %}active{% endif %}" id="tabAgent">
+        <style>
+          #tabAgent .ag-body { display:flex; flex-direction:column; height:62vh; }
+          #tabAgent .ag-msgs { flex:1; overflow-y:auto; padding:16px 4px; display:flex; flex-direction:column; gap:10px; }
+          #tabAgent .ag-row { display:flex; gap:10px; }
+          #tabAgent .ag-row.user { flex-direction:row-reverse; }
+          #tabAgent .ag-bubble { max-width:78%; padding:10px 14px; border-radius:12px; font-size:14px; line-height:1.6; white-space:pre-wrap; word-break:break-word; }
+          #tabAgent .ag-row.user .ag-bubble { background:#dbeafe; }
+          #tabAgent .ag-row.assistant .ag-bubble { background:#f3f4f6; }
+          #tabAgent .ag-row.error .ag-bubble { background:#fef2f2; color:#b91c1c; }
+          #tabAgent .ag-avatar { width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; flex:none; font-size:16px; }
+          #tabAgent .ag-avatar.bot { background:linear-gradient(135deg,#667eea,#764ba2); color:#fff; }
+          #tabAgent .ag-avatar.user { background:#10b981; color:#fff; }
+          #tabAgent .ag-tool { font-size:12.5px; background:#fff7ed; border:1px solid #fde3c0; border-radius:8px; padding:6px 12px; margin-left:44px; color:#92400e; }
+          #tabAgent .ag-tool.result { background:#f0fdf4; border-color:#bbf7d0; color:#166534; }
+          #tabAgent .ag-tool.err { background:#fef2f2; border-color:#fecaca; color:#b91c1c; }
+          #tabAgent .ag-input-area { border-top:1px solid #e5e7eb; padding-top:12px; }
+          #tabAgent .ag-row-actions { display:flex; gap:8px; align-items:center; }
+          #tabAgent .ag-download { display:inline-flex; gap:6px; align-items:center; background:#eef2ff; color:#4338ca; border-radius:6px; padding:5px 10px; font-size:13px; text-decoration:none; }
+          #tabAgent .ag-hint { font-size:12px; color:#9ca3af; margin-top:6px; }
+          #tabAgent .ag-spin { display:inline-block; width:12px; height:12px; border:2px solid #c7d2fe; border-top-color:#4f46e5; border-radius:50%; animation:agspin .7s linear infinite; vertical-align:middle; }
+          @keyframes agspin { to { transform: rotate(360deg); } }
+        </style>
+        <div class="chat-body ag-body">
+          <div class="ag-msgs" id="agentMessages">
+            <div class="ag-row assistant">
+              <div class="ag-avatar bot">&#129302;</div>
+              <div class="ag-bubble">你好，我是测试用例智能体。直接用自然语言下达任务即可，例如：<br>「根据这段需求生成测试用例并评审」<br>「把评审发现的问题自动修复后导出 Excel」<br>你可以粘贴需求文本，或上传需求文档 / 原型 HTML。</div>
+            </div>
+          </div>
+          <div class="ag-input-area">
+            <textarea class="text-input" id="agentInput" rows="3" placeholder="输入任务，如：生成测试用例并评审修复，然后导出 Excel。可直接 Ctrl+V 粘贴截图..." onkeydown="agentKeydown(event)"></textarea>
+            <div class="ag-row-actions" style="margin-top:8px;">
+              <label class="upload-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+                上传文档
+                <input type="file" id="agentFileInput" class="file-input" multiple accept=".txt,.md,.markdown,.docx,.pdf,.csv,.xlsx,.xlsm,.json,.html,.htm,.png,.jpg,.jpeg,.bmp,.webp,.tiff" onchange="handleAgentFiles(this)">
+              </label>
+              <span id="agentFileInfo" style="font-size:12px;color:#6b7280;"></span>
+              <span style="flex:1"></span>
+              <button class="submit-btn" type="button" id="agentSendBtn" onclick="sendAgentMessage()">发送</button>
+              <button class="control-btn" type="button" onclick="resetAgent()">重置会话</button>
+            </div>
+            <div class="ag-hint">支持多轮对话；工具调用过程会实时显示，导出结果可直接下载。</div>
+          </div>
+        </div>
+      </div><!-- end tabAgent -->
+
     </div><!-- end chat-container -->
 
     <!-- 知识库管理弹窗 -->
@@ -1415,7 +1696,7 @@
           <div class="kb-doc-section" id="kbDocSection" style="display:none;">
             <h3 id="kbDocTitle">文档列表</h3>
             <div class="kb-upload-area">
-              <input type="file" id="kbFileInput" accept=".txt,.md,.docx,.pdf,.xlsx,.xls,.csv,.json">
+              <input type="file" id="kbFileInput" accept=".txt,.md,.docx,.pdf,.xlsx,.xls,.csv,.json,.html,.htm">
               <label for="kbFileInput">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -1467,6 +1748,12 @@
         if (tab === 'code') {
           document.querySelectorAll('.tab-btn')[1].classList.add('active');
           document.getElementById('tabCode').classList.add('active');
+        } else if (tab === 'import') {
+          document.querySelectorAll('.tab-btn')[2].classList.add('active');
+          document.getElementById('tabImport').classList.add('active');
+        } else if (tab === 'agent') {
+          document.querySelectorAll('.tab-btn')[3].classList.add('active');
+          document.getElementById('tabAgent').classList.add('active');
         } else {
           document.querySelectorAll('.tab-btn')[0].classList.add('active');
           document.getElementById('tabCases').classList.add('active');
@@ -1556,18 +1843,24 @@
       let currentJobId = '';
       let streamCases = [];
       let streamActive = false;
+      let streamPaused = false;
 
       function showStreamResult() {
         document.getElementById('streamResult').style.display = 'block';
-        document.getElementById('cancelBtn').style.display = 'inline-block';
+        document.getElementById('streamControls').style.display = 'flex';
+        document.getElementById('pauseBtn').style.display = 'inline-block';
+        document.getElementById('resumeBtn').style.display = 'none';
+        document.getElementById('stopBtn').style.display = 'inline-block';
         document.getElementById('streamCases').innerHTML = '';
         streamCases = [];
         streamActive = true;
+        streamPaused = false;
       }
 
-      function hideStreamResult() {
-        document.getElementById('streamResult').style.display = 'none';
+      function hideStreamControls() {
+        document.getElementById('streamControls').style.display = 'none';
         streamActive = false;
+        streamPaused = false;
       }
 
       function updateProgress(pct, message) {
@@ -1591,27 +1884,54 @@
         container.scrollTop = container.scrollHeight;
       }
 
-      function cancelGeneration() {
+function pauseGeneration() {
+        if (!currentJobId) return;
+        streamPaused = true;
+        document.getElementById('pauseBtn').style.display = 'none';
+        document.getElementById('resumeBtn').style.display = 'inline-block';
+        document.getElementById('streamStatus').textContent = '正在暂停...';
+        fetch('/pause-generation', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({job_id: currentJobId})
+        }).catch(function() {});
+      }
+
+      function resumeGeneration() {
+        if (!currentJobId) return;
+        streamPaused = false;
+        document.getElementById('pauseBtn').style.display = 'inline-block';
+        document.getElementById('resumeBtn').style.display = 'none';
+        document.getElementById('streamLoading').style.display = 'flex';
+        document.getElementById('streamStatus').textContent = '正在恢复...';
+        fetch('/resume-generation', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({job_id: currentJobId})
+        }).catch(function() {});
+      }
+
+      function stopGeneration() {
         if (!currentJobId) return;
         streamActive = false;
-        document.getElementById('cancelBtn').style.display = 'none';
+        streamPaused = false;
+        hideStreamControls();
         submitBtn.disabled = false;
         loading.classList.remove('active');
         loading.style.display = 'none';
         var sl = document.getElementById('streamLoading');
         if (sl) sl.style.display = 'none';
-        document.getElementById('streamStatus').textContent = '已取消';
+        document.getElementById('streamStatus').textContent = '已停止';
         document.getElementById('progressFill').style.width = '0%';
         document.getElementById('progressText').textContent = '';
         var doneDiv = document.getElementById('streamDone');
         doneDiv.style.display = 'none';
         doneDiv.innerHTML = '';
         if (streamCases.length > 0) {
-          showStreamComplete({cases_count: streamCases.length, message: streamCases.length + ' 条测试用例已生成（已取消）'});
+          showStreamComplete({cases_count: streamCases.length, message: streamCases.length + ' 条测试用例已生成（已停止）'});
         } else {
-          var msgDiv = document.getElementById('streamMessage');
           var msg = '<div class="result-area" style="margin-top:8px;padding:12px;">' +
-            '<div class="result-title">已取消</div></div>';
+            '<div class="result-title">已停止</div></div>';
           var doneDiv2 = document.getElementById('streamDone');
           doneDiv2.innerHTML = msg;
           doneDiv2.style.display = 'block';
@@ -1621,6 +1941,10 @@
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({job_id: currentJobId})
         }).catch(function() {});
+      }
+
+      function cancelGeneration() {
+        stopGeneration();
       }
 
       function copyStreamCases() {
@@ -1669,6 +1993,7 @@
         doneDiv.innerHTML = html;
         doneDiv.style.display = 'block';
         submitBtn.disabled = false;
+        hideStreamControls();
       }
 
       mainForm.onsubmit = function(e) {
@@ -1728,7 +2053,7 @@
               }
               if (result.done) {
                 streamActive = false;
-                document.getElementById('cancelBtn').style.display = 'none';
+                hideStreamControls();
                 return;
               }
               buffer += decoder.decode(result.value, {stream: true});
@@ -1751,7 +2076,7 @@
               readStream();
             }).catch(function(err) {
               streamActive = false;
-              document.getElementById('cancelBtn').style.display = 'none';
+              hideStreamControls();
               submitBtn.disabled = false;
               loading.classList.remove('active');
               if (streamCases.length > 0) {
@@ -1779,6 +2104,21 @@
                   addStreamCase(data.partial_cases[i]);
                 }
               }
+            } else if (eventType === 'paused') {
+              streamPaused = true;
+              document.getElementById('pauseBtn').style.display = 'none';
+              document.getElementById('resumeBtn').style.display = 'inline-block';
+              document.getElementById('streamLoading').style.display = 'none';
+              document.getElementById('streamStatus').textContent = '已暂停';
+              if (data.cases_count) {
+                updateProgress(data.pct || document.getElementById('progressFill').style.width.replace('%',''), data.message || '已暂停');
+              }
+            } else if (eventType === 'resumed') {
+              streamPaused = false;
+              document.getElementById('pauseBtn').style.display = 'inline-block';
+              document.getElementById('resumeBtn').style.display = 'none';
+              document.getElementById('streamLoading').style.display = 'flex';
+              document.getElementById('streamStatus').textContent = data.message || '继续生成...';
             } else if (eventType === 'partial_cases') {
               if (data.cases) {
                 for (var i = 0; i < data.cases.length; i++) {
@@ -1789,7 +2129,7 @@
             } else if (eventType === 'complete') {
               if (!streamActive) return;
               streamActive = false;
-              document.getElementById('cancelBtn').style.display = 'none';
+              hideStreamControls();
               submitBtn.disabled = false;
               loading.classList.remove('active');
               var sl = document.getElementById('streamLoading');
@@ -1799,7 +2139,7 @@
             } else if (eventType === 'cancelled') {
               if (!streamActive) return;
               streamActive = false;
-              document.getElementById('cancelBtn').style.display = 'none';
+              hideStreamControls();
               submitBtn.disabled = false;
               loading.classList.remove('active');
               var sl = document.getElementById('streamLoading');
@@ -1813,7 +2153,7 @@
             } else if (eventType === 'error') {
               if (!streamActive) return;
               streamActive = false;
-              document.getElementById('cancelBtn').style.display = 'none';
+              hideStreamControls();
               submitBtn.disabled = false;
               loading.classList.remove('active');
               var sl = document.getElementById('streamLoading');
@@ -1830,10 +2170,10 @@
         }).catch(function(error) {
           loading.classList.remove('active');
           streamActive = false;
-          document.getElementById('cancelBtn').style.display = 'none';
+          hideStreamControls();
           alert('请求失败：' + error);
           submitBtn.disabled = false;
-          hideStreamResult();
+          document.getElementById('streamResult').style.display = 'none';
         });
       };
 
@@ -2162,6 +2502,369 @@
           })
           .catch(err => alert('删除失败: ' + err));
       }
+
+      // ========== 智能体 Agent ==========
+      let agentSessionId = localStorage.getItem('agentSessionId') || '';
+      let agentPendingFiles = [];
+      let agentBusy = false;
+      let agentQueue = [];
+
+      function agentEscape(str) {
+        return String(str == null ? '' : str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function agentScroll() {
+        const box = document.getElementById('agentMessages');
+        box.scrollTop = box.scrollHeight;
+      }
+
+      function addAgentMessage(role, content) {
+        const box = document.getElementById('agentMessages');
+        const row = document.createElement('div');
+        row.className = 'ag-row ' + role;
+        const avatar = document.createElement('div');
+        avatar.className = 'ag-avatar ' + (role === 'user' ? 'user' : 'bot');
+        avatar.textContent = role === 'user' ? '我' : '🤖';
+        const bubble = document.createElement('div');
+        bubble.className = 'ag-bubble';
+        bubble.innerHTML = agentEscape(content).replace(/\n/g, '<br>');
+        row.appendChild(avatar);
+        row.appendChild(bubble);
+        box.appendChild(row);
+        agentScroll();
+        return bubble;
+      }
+
+      function addAgentTool(text, kind) {
+        const box = document.getElementById('agentMessages');
+        const el = document.createElement('div');
+        el.className = 'ag-tool' + (kind ? ' ' + kind : '');
+        el.innerHTML = text;
+        box.appendChild(el);
+        agentScroll();
+        return el;
+      }
+
+      function handleAgentFiles(input) {
+        agentPendingFiles = Array.from(input.files || []);
+        document.getElementById('agentFileInfo').textContent =
+          agentPendingFiles.map(f => f.name).join('、');
+      }
+
+      function agentKeydown(e) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          sendAgentMessage();
+        }
+      }
+
+      function setAgentBusy(busy, extra) {
+        const indicator = document.getElementById('agentBusy');
+        if (busy) {
+          if (!indicator) {
+            const el = addAgentTool('🤔 ' + (extra || '智能体思考中') + ' <span class="ag-spin"></span>');
+            el.id = 'agentBusy';
+          }
+        } else if (indicator) {
+          indicator.remove();
+        }
+      }
+
+      let agentToolTimer = null;
+
+      function setToolRunning(name) {
+        clearToolRunning();
+        const el = addAgentTool('⏳ 正在执行工具 <b>' + agentEscape(name) + '</b>，请稍候… <span class="ag-spin"></span> 已用时 <span id="agentToolElapsed">0</span> 秒');
+        el.id = 'agentToolRunning';
+        const start = Date.now();
+        agentToolTimer = setInterval(() => {
+          const span = document.getElementById('agentToolElapsed');
+          if (!span) { clearInterval(agentToolTimer); agentToolTimer = null; return; }
+          span.textContent = Math.round((Date.now() - start) / 1000);
+        }, 1000);
+      }
+
+      function clearToolRunning() {
+        if (agentToolTimer) { clearInterval(agentToolTimer); agentToolTimer = null; }
+        const el = document.getElementById('agentToolRunning');
+        if (el) el.remove();
+      }
+
+      // ---------- 生成进度条 ----------
+      const AGENT_STAGE_NAMES = {
+        parsing: '解析需求',
+        analyzing: '分析测试点',
+        generating: '生成用例',
+        supplementing: '补充模板用例',
+        executing: '执行自动化回归'
+      };
+
+      function renderAgentProgress(p) {
+        let box = document.getElementById('agentProgressBox');
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'agentProgressBox';
+          box.className = 'ag-tool';
+          box.style.background = '#eef2ff';
+          box.style.borderColor = '#c7d2fe';
+          box.style.color = '#3730a3';
+          document.getElementById('agentMessages').appendChild(box);
+          agentScroll();
+        }
+        const stageName = AGENT_STAGE_NAMES[p.stage] || p.stage;
+        const total = p.total || 0;
+        const current = p.current || 0;
+        let pctText = '';
+        let barPct = 0;
+        if (p.stage === 'generating' && total > 0) {
+          // 生成阶段占总进度 20%-90%
+          barPct = Math.min(90, Math.round(20 + current / total * 70));
+          pctText = '（' + current + '/' + total + '，' + Math.round(current / total * 100) + '%）';
+        } else if (p.stage === 'parsing') {
+          barPct = 5;
+        } else if (p.stage === 'analyzing') {
+          barPct = 12;
+        } else if (p.stage === 'supplementing') {
+          barPct = 92;
+        } else if (p.stage === 'executing') {
+          barPct = current > 0 ? 100 : 45;
+        }
+        box.innerHTML =
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
+          '<b>📊 ' + stageName + pctText + '</b>' +
+          '<span style="font-size:12px;">' + agentEscape(p.message || '') + '</span>' +
+          '</div>' +
+          '<div style="background:#e0e7ff;border-radius:6px;height:10px;overflow:hidden;">' +
+          '<div style="background:linear-gradient(90deg,#667eea,#764ba2);height:100%;width:' + barPct + '%;transition:width .4s ease;"></div>' +
+          '</div>';
+        agentScroll();
+      }
+
+      function clearAgentProgress() {
+        const box = document.getElementById('agentProgressBox');
+        if (box) box.remove();
+      }
+
+      function summarizeToolResult(name, result) {
+        if (!result || typeof result !== 'object') return (name + ' 执行完成');
+        if (result.ok === false) return ('工具 ' + name + ' 失败：' + agentEscape(result.error || '未知错误'));
+        const parts = [];
+        if (result.count != null) parts.push('生成 ' + result.count + ' 条');
+        if (result.total != null && result.matched != null) parts.push('共 ' + result.total + ' 条 / 匹配 ' + result.matched + ' 条');
+        if (result.overall_score != null) parts.push('评分 ' + result.overall_score);
+        if (result.fix_summary) parts.push(agentEscape(result.fix_summary));
+        if (result.total_cases != null && result.latest) parts.push('导出 ' + result.total_cases + ' 条');
+        if (result.added_chars != null) parts.push('解析 ' + result.added_chars + ' 字符');
+        if (result.total_after_fix != null) parts.push('修复后 ' + result.total_after_fix + ' 条');
+        if (result.total != null && result.passed != null) {
+          parts.push('通过 ' + result.passed + ' / 共 ' + result.total);
+          if (result.failed) parts.push('失败 ' + result.failed);
+          if (result.errors) parts.push('错误 ' + result.errors);
+          if (result.skipped) parts.push('跳过 ' + result.skipped);
+        }
+        return '工具 ' + name + ' 完成' + (parts.length ? '：' + parts.join('，') : '');
+      }
+
+      function renderToolDownloads(result) {
+        const files = [];
+        if (result && result.latest && result.latest.url) files.push(result.latest);
+        if (result && Array.isArray(result.files)) {
+          result.files.forEach(f => { if (f && f.url && !files.some(x => x.url === f.url)) files.push(f); });
+        }
+        if (!files.length) return;
+        const box = document.getElementById('agentMessages');
+        const wrap = document.createElement('div');
+        wrap.className = 'ag-tool result';
+        let html = '📎 可下载：';
+        files.forEach(f => {
+          html += ' <a class="ag-download" href="' + agentEscape(f.url) + '">' + agentEscape(f.name || f.url) + '</a>';
+        });
+        wrap.innerHTML = html;
+        box.appendChild(wrap);
+        agentScroll();
+      }
+
+      function handleAgentEvent(chunk) {
+        let event = 'message';
+        let data = '';
+        chunk.split('\n').forEach(line => {
+          if (line.startsWith('event: ')) event = line.slice(7).trim();
+          else if (line.startsWith('data: ')) data += line.slice(6);
+        });
+        let payload = {};
+        try { payload = JSON.parse(data); } catch (e) { payload = {}; }
+
+        if (event === 'session') {
+          agentSessionId = payload.session_id || agentSessionId;
+          if (agentSessionId) localStorage.setItem('agentSessionId', agentSessionId);
+        } else if (event === 'progress') {
+          renderAgentProgress(payload);
+        } else if (event === 'tool_call') {
+          setAgentBusy(false);
+          const args = payload.arguments ? JSON.stringify(payload.arguments) : '';
+          addAgentTool('🔧 调用工具 <b>' + agentEscape(payload.name) + '</b>' + (args && args !== '{}' ? ' ' + agentEscape(args) : ''));
+          setToolRunning(payload.name);
+        } else if (event === 'tool_result') {
+          clearToolRunning();
+          clearAgentProgress();
+          const result = payload.result || {};
+          addAgentTool(summarizeToolResult(payload.name, result), result.ok === false ? 'err' : 'result');
+          if (result.ok !== false) renderToolDownloads(result);
+          setAgentBusy(true, '正在分析工具结果、规划下一步');
+        } else if (event === 'assistant') {
+          clearToolRunning();
+          clearAgentProgress();
+          setAgentBusy(false);
+          addAgentMessage('assistant', payload.content || '');
+        } else if (event === 'error') {
+          clearToolRunning();
+          clearAgentProgress();
+          setAgentBusy(false);
+          addAgentMessage('error', '出错了：' + (payload.error || '未知错误'));
+        } else if (event === 'done') {
+          clearToolRunning();
+          clearAgentProgress();
+          setAgentBusy(false);
+        }
+      }
+
+      async function readAgentStream(resp) {
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buffer.indexOf('\n\n')) >= 0) {
+            const chunk = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            if (chunk.trim()) handleAgentEvent(chunk);
+          }
+        }
+      }
+
+      function sendAgentMessage() {
+        const input = document.getElementById('agentInput');
+        const text = input.value.trim();
+        const files = agentPendingFiles.slice();
+        if (!text && files.length === 0) return;
+
+        const fileNames = files.map(f => f.name);
+        addAgentMessage('user', text || ('（上传文件：' + fileNames.join('、') + '）'));
+        input.value = '';
+        agentPendingFiles = [];
+        document.getElementById('agentFileInput').value = '';
+        document.getElementById('agentFileInfo').textContent = '';
+
+        // 处理中不阻塞输入：新消息进入队列，当前任务完成后自动发送
+        if (agentBusy) {
+          agentQueue.push({ text: text, files: files });
+          addAgentTool('⏳ 智能体正在处理上一个任务，此消息已排队（第 ' + agentQueue.length + ' 条），完成后自动发送');
+          setAgentBusy(true, '继续处理中，' + agentQueue.length + ' 条消息待发送');
+          return;
+        }
+        agentSendRequest(text, files);
+      }
+
+      function agentSendRequest(text, files) {
+        agentBusy = true;
+        setAgentBusy(true);
+        const form = new FormData();
+        form.append('session_id', agentSessionId || '');
+        form.append('message', text);
+        (files || []).forEach(f => form.append('agent_files', f));
+        fetch('/agent-chat', { method: 'POST', body: form })
+          .then(resp => {
+            if (resp.status === 401) {
+              addAgentMessage('error', '访问令牌已失效，请刷新页面重新登录。');
+              throw new Error('unauthorized');
+            }
+            return readAgentStream(resp);
+          })
+          .catch(err => addAgentMessage('error', '请求失败：' + err))
+          .finally(() => {
+            agentBusy = false;
+            clearToolRunning();
+            clearAgentProgress();
+            setAgentBusy(false);
+            if (agentQueue.length) {
+              const next = agentQueue.shift();
+              addAgentTool('📤 开始发送排队消息');
+              agentSendRequest(next.text, next.files);
+            }
+          });
+      }
+
+      function resetAgent() {
+        agentQueue = [];
+        clearToolRunning();
+        localStorage.removeItem('agentSessionId');
+        if (!agentSessionId) {
+          document.getElementById('agentMessages').innerHTML = '';
+          addAgentMessage('assistant', '会话已重置。请告诉我新的任务。');
+          return;
+        }
+        fetch('/agent-reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: agentSessionId })
+        }).finally(() => {
+          agentSessionId = '';
+          document.getElementById('agentMessages').innerHTML = '';
+          addAgentMessage('assistant', '会话已重置。请告诉我新的任务。');
+        });
+      }
+
+      // ---------- 页面加载时恢复历史会话与进度 ----------
+      function renderAgentStatus(status) {
+        const parts = [];
+        if (status.requirement_chars) parts.push('需求上下文 ' + status.requirement_chars + ' 字符');
+        if (status.total_cases) {
+          let moduleInfo = '';
+          if (status.modules && status.modules.length) {
+            const mods = status.modules.slice(0, 5).join('、');
+            moduleInfo = '（模块：' + mods + (status.modules.length > 5 ? ' 等' : '') + '）';
+          }
+          parts.push('测试用例 ' + status.total_cases + ' 条' + moduleInfo);
+        }
+        if (status.reviewed) parts.push('已评审' + (status.review_score != null ? '，评分 ' + status.review_score : ''));
+        if (status.fix_applied) parts.push('已自动修复');
+        const run = status.latest_execution;
+        if (run) {
+          parts.push('最近回归：通过 ' + run.passed + '，失败 ' + (run.failed + run.errors) + '，跳过 ' + run.skipped + '，共 ' + run.total);
+        }
+        if (!parts.length) return;
+        addAgentTool('📋 已恢复会话进度：' + parts.join('；'), 'result');
+        const files = status.export_files || [];
+        if (files.length) renderToolDownloads({ files: files });
+      }
+
+      function restoreAgentSession() {
+        if (!agentSessionId) return;
+        fetch('/agent-history?session_id=' + encodeURIComponent(agentSessionId))
+          .then(res => res.json())
+          .then(data => {
+            if (!data.exists) {
+              agentSessionId = '';
+              localStorage.removeItem('agentSessionId');
+              return;
+            }
+            document.getElementById('agentMessages').innerHTML = '';
+            (data.messages || []).forEach(m => {
+              addAgentMessage(m.role === 'user' ? 'user' : 'assistant', m.content || '');
+            });
+            renderAgentStatus(data.status || {});
+          })
+          .catch(() => {});
+      }
+
+      restoreAgentSession();
     </script>
   </body>
 </html>

@@ -33,15 +33,18 @@ class GenerationProgress:
 class GenerationState:
     job_id: str
     cancelled: bool = False
+    paused: bool = False
     progress: GenerationProgress = field(default_factory=GenerationProgress)
     output_dir: Optional[Path] = None
     _start_time: float = field(default_factory=time.time)
 
     CHECKPOINT_FILE = "partial_cases.jsonl"
     CANCEL_FILE = ".cancelled"
+    PAUSE_FILE = ".paused"
 
     def cancel(self):
         self.cancelled = True
+        self.paused = False
         if self.output_dir:
             try:
                 (self.output_dir / self.CANCEL_FILE).touch()
@@ -49,11 +52,41 @@ class GenerationState:
                 pass
         logger.info(f"Generation cancelled: {self.job_id}")
 
+    def pause(self):
+        self.paused = True
+        self.cancelled = False
+        if self.output_dir:
+            try:
+                (self.output_dir / self.PAUSE_FILE).touch()
+            except Exception:
+                pass
+        logger.info(f"Generation paused: {self.job_id}")
+
+    def resume(self):
+        self.paused = False
+        self.cancelled = False
+        if self.output_dir:
+            try:
+                pf = self.output_dir / self.PAUSE_FILE
+                if pf.exists():
+                    pf.unlink()
+            except Exception:
+                pass
+        logger.info(f"Generation resumed: {self.job_id}")
+
     def is_cancelled(self) -> bool:
         if self.cancelled:
             return True
         if self.output_dir and (self.output_dir / self.CANCEL_FILE).exists():
             self.cancelled = True
+            return True
+        return False
+
+    def is_paused(self) -> bool:
+        if self.paused:
+            return True
+        if self.output_dir and (self.output_dir / self.PAUSE_FILE).exists():
+            self.paused = True
             return True
         return False
 
@@ -154,6 +187,43 @@ def format_sse(event: str, data: Any) -> str:
     return f"event: {event}\ndata: {payload}\n\n"
 
 
+def _wait_while_paused(state: GenerationState) -> Generator[str, None, None]:
+    """Yield pause events and block until resumed or cancelled."""
+    while state.is_paused() and not state.is_cancelled():
+        time.sleep(0.5)
+        yield format_sse("paused", {
+            "job_id": state.job_id,
+            "message": "生成已暂停，点击继续按钮恢复生成...",
+            "cases_count": state.progress.cases_count,
+        })
+    if state.is_cancelled():
+        yield format_sse("cancelled", {
+            "job_id": state.job_id,
+            "cases_count": state.progress.cases_count,
+            "message": "生成已取消",
+        })
+
+
+def _check_pause(state: GenerationState) -> Generator[str, None, None]:
+    """Check if paused, and if so, enter wait loop."""
+    if state.is_paused():
+        yield from _wait_while_paused(state)
+        return True
+    return False
+
+
+def _check_cancel(state: GenerationState) -> Generator[str, None, None]:
+    """Check if cancelled, and if so, yield cancelled event."""
+    if state.is_cancelled():
+        yield format_sse("cancelled", {
+            "job_id": state.job_id,
+            "cases_count": state.progress.cases_count,
+            "message": "生成已取消",
+        })
+        return True
+    return False
+
+
 def streaming_generate_template(
     path: Path,
     cfg: Any,
@@ -173,10 +243,34 @@ def streaming_generate_template(
     processed_files = 0
     total_files = sum(1 for _ in _iter_supported_files(path)) or 1
 
+    yield format_sse("progress", {
+        "job_id": state.job_id,
+        "pct": 5,
+        "message": "正在解析需求文档...",
+        "cases_count": 0,
+        "phase": "parsing",
+    })
+
     for one_file in _iter_supported_files(path):
         if state.is_cancelled():
             yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": len(all_cases)})
             return all_cases
+
+        if state.is_paused():
+            yield format_sse("paused", {
+                "job_id": state.job_id,
+                "message": "生成已暂停，点击继续按钮恢复...",
+                "cases_count": len(all_cases),
+            })
+            yield from _wait_while_paused(state)
+            if state.is_cancelled():
+                yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": len(all_cases)})
+                return all_cases
+            yield format_sse("resumed", {
+                "job_id": state.job_id,
+                "message": "继续生成...",
+                "cases_count": len(all_cases),
+            })
 
         processed_files += 1
         pct = round(processed_files / total_files * 60, 1)
@@ -217,6 +311,22 @@ def streaming_generate_template(
         yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": len(all_cases)})
         return all_cases
 
+    if state.is_paused():
+        yield format_sse("paused", {
+            "job_id": state.job_id,
+            "message": "生成已暂停，点击继续按钮恢复...",
+            "cases_count": len(all_cases),
+        })
+        yield from _wait_while_paused(state)
+        if state.is_cancelled():
+            yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": len(all_cases)})
+            return all_cases
+        yield format_sse("resumed", {
+            "job_id": state.job_id,
+            "message": "继续生成...",
+            "cases_count": len(all_cases),
+        })
+
     expanded = expand_to_min_cases(all_cases, min_cases=min_cases)
     for i, c in enumerate(expanded, start=1):
         c.case_id = f"TC-{case_index_offset + i:06d}"
@@ -240,7 +350,7 @@ def streaming_generate_llm(
     state: GenerationState,
     case_index_offset: int = 0,
 ) -> Generator[str, None, List[TestCase]]:
-    from ..llm.client import LLMClient, LLMConfig
+    from ..llm.client import LLMConfig, get_shared_llm_client
     from ..llm.config_loader import load_llm_config_from_env
     from ..parsers.image_parser import extract_text_from_file, analyze_ui_image
     from ..utils.file_utils import is_image_file
@@ -256,6 +366,7 @@ def streaming_generate_llm(
         base_url=cfg.llm_config.base_url,
         max_tokens=cfg.llm_config.max_tokens,
         temperature=cfg.llm_config.temperature,
+        max_workers=getattr(cfg.llm_config, "max_workers", 4),
         vision_provider=getattr(cfg.llm_config, 'vision_provider', None),
         vision_model_name=getattr(cfg.llm_config, 'vision_model_name', None),
         vision_api_key=getattr(cfg.llm_config, 'vision_api_key', None),
@@ -272,7 +383,7 @@ def streaming_generate_llm(
         yield format_sse("error", {"job_id": state.job_id, "error": "LLM API Key 未配置"})
         return []
 
-    llm_client = LLMClient(llm_config)
+    llm_client = get_shared_llm_client(llm_config)
 
     yield format_sse("progress", {
         "job_id": state.job_id,
@@ -289,6 +400,21 @@ def streaming_generate_llm(
         if state.is_cancelled():
             yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": 0})
             return []
+        if state.is_paused():
+            yield format_sse("paused", {
+                "job_id": state.job_id,
+                "message": "生成已暂停，点击继续按钮恢复...",
+                "cases_count": 0,
+            })
+            yield from _wait_while_paused(state)
+            if state.is_cancelled():
+                yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": 0})
+                return []
+            yield format_sse("resumed", {
+                "job_id": state.job_id,
+                "message": "继续生成...",
+                "cases_count": 0,
+            })
         if is_image_file(one_file):
             ui_result = analyze_ui_image(one_file)
             ui_results[one_file.stem] = ui_result
@@ -302,30 +428,73 @@ def streaming_generate_llm(
         yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": 0})
         return []
 
+    if state.is_paused():
+        yield format_sse("paused", {
+            "job_id": state.job_id,
+            "message": "生成已暂停，点击继续按钮恢复...",
+            "cases_count": 0,
+        })
+        yield from _wait_while_paused(state)
+        if state.is_cancelled():
+            yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": 0})
+            return []
+        yield format_sse("resumed", {
+            "job_id": state.job_id,
+            "message": "继续生成...",
+            "cases_count": 0,
+        })
+
     vision_test_points = []
     if image_paths and llm_config.has_vision_model:
         if state.is_cancelled():
             yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": 0})
             return []
         from ..ocr.multimodal_vision import MultimodalVisionAnalyzer
-        vision_llm_client = LLMClient(llm_config.get_vision_config())
-        vision_analyzer = MultimodalVisionAnalyzer(llm_client=vision_llm_client)
-        for img_path in image_paths:
-            if state.is_cancelled():
-                yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": 0})
-                return []
-            yield format_sse("progress", {
-                "job_id": state.job_id,
-                "pct": 10,
-                "message": f"正在用多模态识别图片 {img_path.name}...",
-                "cases_count": 0,
-                "phase": "vision",
-            })
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        def _vision_for_image(img_path):
+            vision_llm_client = get_shared_llm_client(llm_config.get_vision_config())
+            vision_analyzer = MultimodalVisionAnalyzer(llm_client=vision_llm_client)
             try:
-                v_points = vision_analyzer.extract_test_points(img_path, module_name=img_path.stem)
-                vision_test_points.extend(v_points)
+                return vision_analyzer.extract_test_points(img_path, module_name=img_path.stem)
             except Exception as exc:
                 logger.warning(f"Vision extraction failed: {exc}")
+                return []
+
+        yield format_sse("progress", {
+            "job_id": state.job_id,
+            "pct": 10,
+            "message": f"正在并行识别 {len(image_paths)} 张图片...",
+            "cases_count": 0,
+            "phase": "vision",
+        })
+
+        with ThreadPoolExecutor(max_workers=min(llm_config.max_workers, len(image_paths))) as executor:
+            futures = {executor.submit(_vision_for_image, img): img for img in image_paths}
+            for future in as_completed(futures):
+                if state.is_cancelled():
+                    yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": 0})
+                    return []
+                if state.is_paused():
+                    yield format_sse("paused", {
+                        "job_id": state.job_id,
+                        "message": "生成已暂停，点击继续按钮恢复...",
+                        "cases_count": 0,
+                    })
+                    yield from _wait_while_paused(state)
+                    if state.is_cancelled():
+                        yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": 0})
+                        return []
+                    yield format_sse("resumed", {
+                        "job_id": state.job_id,
+                        "message": "继续生成...",
+                        "cases_count": 0,
+                    })
+                try:
+                    v_points = future.result()
+                    vision_test_points.extend(v_points)
+                except Exception as exc:
+                    logger.warning(f"Vision extraction failed: {exc}")
 
     yield format_sse("progress", {
         "job_id": state.job_id,
@@ -339,7 +508,9 @@ def streaming_generate_llm(
     module_analyses = {}
     if all_sections:
         analyzer = TestPointAnalyzer(llm_client)
-        text_test_points, module_analyses = analyzer.analyze_all_sections(all_sections, ui_results)
+        text_test_points, module_analyses = analyzer.analyze_all_sections_parallel(
+            all_sections, ui_results, max_workers=llm_config.max_workers
+        )
 
     all_test_points = _merge_test_points(text_test_points, vision_test_points)
     total_points = len(all_test_points) or 1
@@ -356,52 +527,96 @@ def streaming_generate_llm(
     all_cases: List[TestCase] = []
     case_index = 1
 
-    for idx, point in enumerate(all_test_points):
+    # 分批并行生成：每批 max_workers 个测试点同时调用 LLM，批间检查暂停/取消并推送进度
+    max_workers = max(1, getattr(llm_config, "max_workers", 4))
+    section_map = {s.title: s for s in all_sections}
+    completed_points = 0
+
+    for batch_start in range(0, len(all_test_points), max_workers):
         if state.is_cancelled():
             yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": len(all_cases)})
             return all_cases
 
-        related_section = None
-        for title, sec in {s.title: s for s in all_sections}.items():
-            if point.related_requirement == title or point.point_name in title or title in point.point_name:
-                related_section = sec
-                break
+        if state.is_paused():
+            yield format_sse("paused", {
+                "job_id": state.job_id,
+                "message": "生成已暂停，点击继续按钮恢复...",
+                "cases_count": len(all_cases),
+            })
+            yield from _wait_while_paused(state)
+            if state.is_cancelled():
+                yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": len(all_cases)})
+                return all_cases
+            yield format_sse("resumed", {
+                "job_id": state.job_id,
+                "message": "继续生成...",
+                "cases_count": len(all_cases),
+            })
 
-        requirement_context = "\n".join(related_section.content) if related_section else ""
-        context = GenerationContext(
-            module_name=point.module_name,
-            test_point=point,
-            requirement_context=requirement_context,
-            system_config=cfg,
-            knowledge_context="",
-        )
+        batch = all_test_points[batch_start:batch_start + max_workers]
 
-        try:
-            cases = generator.generate_for_test_point(context)
-        except Exception as exc:
-            logger.warning(f"Failed to generate cases for point {point.point_name}: {exc}")
-            cases = []
+        def _gen_one(point):
+            related_section = None
+            for title, sec in section_map.items():
+                if point.related_requirement == title or point.point_name in title or title in point.point_name:
+                    related_section = sec
+                    break
+            requirement_context = "\n".join(related_section.content) if related_section else ""
+            context = GenerationContext(
+                module_name=point.module_name,
+                test_point=point,
+                requirement_context=requirement_context,
+                system_config=cfg,
+                knowledge_context="",
+            )
+            try:
+                return generator.generate_for_test_point(context)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"Failed to generate cases for point {point.point_name}: {exc}")
+                return []
 
-        for c in cases:
-            c.case_id = f"TC-{case_index:06d}"
-            case_index += 1
-            all_cases.append(c)
+        from concurrent.futures import ThreadPoolExecutor
 
-        pct = round(20 + (idx + 1) / total_points * 60, 1)
-        yield format_sse("progress", {
-            "job_id": state.job_id,
-            "pct": pct,
-            "message": f"测试点 [{idx+1}/{total_points}] {point.point_name} 完成，生成 {len(cases)} 条用例",
-            "cases_count": len(all_cases),
-            "partial_cases": [case_to_dict(c) for c in cases],
-            "phase": "generating",
-        })
+        with ThreadPoolExecutor(max_workers=len(batch)) as executor:
+            batch_results = list(executor.map(_gen_one, batch))
+
+        for point, cases in zip(batch, batch_results):
+            for c in cases:
+                c.case_id = f"TC-{case_index:06d}"
+                case_index += 1
+                all_cases.append(c)
+            completed_points += 1
+            pct = round(20 + completed_points / total_points * 60, 1)
+            yield format_sse("progress", {
+                "job_id": state.job_id,
+                "pct": pct,
+                "message": f"测试点 [{completed_points}/{total_points}] {point.point_name} 完成，生成 {len(cases)} 条用例",
+                "cases_count": len(all_cases),
+                "partial_cases": [case_to_dict(c) for c in cases],
+                "phase": "generating",
+            })
 
         state.save_checkpoint(all_cases)
 
     if state.is_cancelled():
         yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": len(all_cases)})
         return all_cases
+
+    if state.is_paused():
+        yield format_sse("paused", {
+            "job_id": state.job_id,
+            "message": "生成已暂停，点击继续按钮恢复...",
+            "cases_count": len(all_cases),
+        })
+        yield from _wait_while_paused(state)
+        if state.is_cancelled():
+            yield format_sse("cancelled", {"job_id": state.job_id, "cases_count": len(all_cases)})
+            return all_cases
+        yield format_sse("resumed", {
+            "job_id": state.job_id,
+            "message": "继续生成...",
+            "cases_count": len(all_cases),
+        })
 
     if len(all_cases) < min_cases:
         yield format_sse("progress", {
@@ -412,7 +627,7 @@ def streaming_generate_llm(
             "phase": "supplement",
         })
         try:
-            template_cases = _generate_with_template(path, 0, cfg)
+            template_cases = _generate_with_template(path, 0, cfg, pre_sections=all_sections)
             for c in template_cases:
                 c.case_id = f"TC-{case_index:06d}"
                 case_index += 1

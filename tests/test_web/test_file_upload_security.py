@@ -7,7 +7,7 @@ from test_tool.web import validate_upload_file, ALLOWED_EXTENSIONS_WEB, _safe_na
 
 class TestFileUploadSecurity:
     def test_allowed_extensions(self):
-        allowed = ['.txt', '.pdf', '.docx', '.png', '.xlsx', '.csv', '.json', '.md', '.jpg', '.jpeg']
+        allowed = ['.txt', '.pdf', '.docx', '.png', '.xlsx', '.csv', '.json', '.md', '.jpg', '.jpeg', '.html', '.htm']
         for ext in allowed:
             mock_file = Mock()
             mock_file.filename = f"test{ext}"
@@ -17,7 +17,7 @@ class TestFileUploadSecurity:
             assert is_valid, f"Extension {ext} should be allowed"
 
     def test_blocked_extensions(self):
-        dangerous_exts = ['.exe', '.bat', '.sh', '.py', '.php', '.js', '.html', '.dll', '.msi']
+        dangerous_exts = ['.exe', '.bat', '.sh', '.py', '.php', '.js', '.dll', '.msi']
 
         for ext in dangerous_exts:
             mock_file = Mock()

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 
 @dataclass
@@ -12,7 +12,8 @@ class LLMGenerationConfig:
     model_name: str = "deepseek-chat"
     api_key: Optional[str] = None
     base_url: Optional[str] = None
-    max_tokens: int = 4096
+    # 注意：推理型模型（如 glm-5.3）思考 token 也计入该配额，过小会导致正文为空
+    max_tokens: int = 32768
     temperature: float = 0.7
 
     enable_smart_test_points: bool = True
@@ -45,3 +46,7 @@ class GenerationConfig:
     llm_config: LLMGenerationConfig = field(default_factory=LLMGenerationConfig)
     review_enabled: bool = True
     auto_fix_enabled: bool = True
+
+    # 进度回调：progress_callback(stage, current, total, message)
+    # stage: parsing / analyzing / generating / supplementing
+    progress_callback: Optional[Callable[[str, int, int, str], None]] = None

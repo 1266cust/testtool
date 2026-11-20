@@ -24,6 +24,7 @@ def split_points(line: str) -> List[str]:
     out: List[str] = []
     for p in parts:
         p2 = p.strip()
-        if len(p2) >= 6:
+        # 过滤空串与单字符噪声，保留 2 字符及以上的有效测试点（如“登录”“功能A”）
+        if len(p2) >= 2:
             out.append(p2)
     return out
