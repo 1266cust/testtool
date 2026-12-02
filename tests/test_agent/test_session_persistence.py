@@ -121,6 +121,7 @@ class TestPersistRestore:
         assert restored.llm_model == "glm-5.3-flash"
         assert restored.execution_runs[0]["run_id"] == "r1"
         assert restored.status_summary()["case_execution_status"]["TC-000001"] == "passed"
+        assert restored.status_summary()["execution_history"][0]["run_id"] == "r1"
 
     def test_status_summary(self, roots):
         upload_root, output_root = roots

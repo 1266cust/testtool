@@ -24,6 +24,7 @@ from .utils.file_utils import SUPPORTED_EXTENSIONS, IMAGE_EXTENSIONS
 from .parsers.image_parser import analyze_ui_image
 from .llm.config_loader import load_llm_config, find_env_file
 from .agent import TestAgent, get_or_create_session, remove_session
+from .agent.tools import ToolContext, run_automation_code
 
 # 知识库服务（可选导入）
 try:
@@ -1846,6 +1847,72 @@ def agent_history():
         "messages": session.chat_messages(),
         "status": summary,
     })
+
+
+@app.post("/agent-run")
+def agent_run():
+    """直接执行当前会话的整体回归脚本，不依赖大模型规划。"""
+    session_id = (request.form.get("session_id") or "").strip()
+    if not session_id:
+        return jsonify({"success": False, "error": "缺少 session_id"}), 400
+
+    session = get_or_create_session(session_id, AGENT_UPLOAD_ROOT, AGENT_OUTPUT_ROOT)
+    llm_env = load_llm_config()
+    if not session.llm_provider:
+        session.llm_provider = getattr(llm_env, "provider", "")
+    if not session.llm_model:
+        session.llm_model = getattr(llm_env, "model_name", "")
+
+    def generate():
+        events: "queue.Queue[tuple]" = queue.Queue()
+        yield _sse_event("session", {"session_id": session_id})
+
+        def emit(event_type: str, data: dict) -> None:
+            events.put((event_type, data))
+
+        ctx = ToolContext(
+            session=session,
+            llm_client=None,
+            llm_env=llm_env,
+            emit=emit,
+        )
+
+        def worker() -> None:
+            try:
+                emit("tool_call", {
+                    "name": "run_automation_code",
+                    "arguments": {},
+                })
+                result = run_automation_code(ctx)
+                emit("tool_result", {
+                    "name": "run_automation_code",
+                    "result": result,
+                })
+                session.persist()
+            except Exception as exc:  # noqa: BLE001
+                logger.error(f"Agent 直接回归失败: {exc}")
+                emit("error", {"error": str(exc)})
+            finally:
+                events.put(("done", {}))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+        while True:
+            event_type, data = events.get()
+            if event_type == "done":
+                yield _sse_event("done", {})
+                break
+            yield _sse_event(event_type, data)
+
+    return Response(
+        stream_with_context(generate()),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @app.post("/agent-reset")

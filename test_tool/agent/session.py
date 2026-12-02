@@ -168,6 +168,27 @@ class AgentSession:
 
     # ---------- 状态摘要 ----------
 
+    @staticmethod
+    def _execution_run_summary(run: Dict[str, Any]) -> Dict[str, Any]:
+        """提取前端展示所需的执行摘要字段，避免把完整用例结果重复下发。"""
+        return {
+            "run_id": run.get("run_id", ""),
+            "started_at": run.get("started_at", ""),
+            "finished_at": run.get("finished_at", ""),
+            "duration_seconds": run.get("duration_seconds", 0),
+            "total": run.get("total", 0),
+            "passed": run.get("passed", 0),
+            "failed": run.get("failed", 0),
+            "errors": run.get("errors", 0),
+            "skipped": run.get("skipped", 0),
+            "all_passed": run.get("all_passed", False),
+            "report_file": run.get("report_file", ""),
+            "junit_file": run.get("junit_file", ""),
+            "log_file": run.get("log_file", ""),
+            "artifacts_file": run.get("artifacts_file", ""),
+        }
+
+
     def status_summary(self) -> dict:
         """面向前端的会话进度摘要。"""
         review = self.review_result
@@ -191,6 +212,10 @@ class AgentSession:
             "fix_applied": bool(self.fix_summary),
             "export_files": self.export_files,
             "latest_execution": latest_run,
+            "execution_history": [
+                self._execution_run_summary(run)
+                for run in self.execution_runs[-5:][::-1]
+            ],
             "case_execution_status": case_status,
             "llm_provider": self.llm_provider,
             "llm_model": self.llm_model,

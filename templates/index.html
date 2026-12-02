@@ -1646,6 +1646,15 @@
           #tabAgent .ag-download { display:inline-flex; gap:6px; align-items:center; background:#eef2ff; color:#4338ca; border-radius:6px; padding:5px 10px; font-size:13px; text-decoration:none; }
           #tabAgent .ag-hint { font-size:12px; color:#9ca3af; margin-top:6px; }
           #tabAgent .ag-spin { display:inline-block; width:12px; height:12px; border:2px solid #c7d2fe; border-top-color:#4f46e5; border-radius:50%; animation:agspin .7s linear infinite; vertical-align:middle; }
+          #tabAgent .ag-exec-panel { background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:12px 16px; margin-bottom:12px; }
+          #tabAgent .ag-exec-title { display:flex; align-items:center; justify-content:space-between; font-weight:600; color:#1f2937; margin-bottom:8px; }
+          #tabAgent .ag-exec-stats { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
+          #tabAgent .ag-exec-stat { background:#fff; border:1px solid #e5e7eb; border-radius:999px; padding:4px 12px; font-size:12.5px; color:#374151; }
+          #tabAgent .ag-exec-stat.pass { color:#166534; background:#f0fdf4; border-color:#bbf7d0; }
+          #tabAgent .ag-exec-stat.fail { color:#b91c1c; background:#fef2f2; border-color:#fecaca; }
+          #tabAgent .ag-exec-links { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+          #tabAgent .ag-exec-history { margin-top:10px; border-top:1px dashed #e5e7eb; padding-top:8px; font-size:12px; color:#6b7280; }
+          #tabAgent .ag-exec-history-item { display:flex; justify-content:space-between; gap:8px; padding:2px 0; }
           @keyframes agspin { to { transform: rotate(360deg); } }
         </style>
         <div class="chat-body ag-body">
@@ -1656,6 +1665,7 @@
             </div>
           </div>
           <div class="ag-input-area">
+            <div class="ag-exec-panel" id="agentExecutionPanel" style="display:none;"></div>
             <textarea class="text-input" id="agentInput" rows="3" placeholder="输入任务，如：生成测试用例并评审修复，然后导出 Excel。可直接 Ctrl+V 粘贴截图..." onkeydown="agentKeydown(event)"></textarea>
             <div class="ag-row-actions" style="margin-top:8px;">
               <label class="upload-btn">
@@ -1669,6 +1679,7 @@
               </label>
               <span id="agentFileInfo" style="font-size:12px;color:#6b7280;"></span>
               <span style="flex:1"></span>
+              <button class="control-btn" type="button" id="agentRunBtn" onclick="runAgentRegression()">一键回归</button>
               <button class="submit-btn" type="button" id="agentSendBtn" onclick="sendAgentMessage()">发送</button>
               <button class="control-btn" type="button" onclick="resetAgent()">重置会话</button>
             </div>
@@ -2564,6 +2575,8 @@ function pauseGeneration() {
 
       function setAgentBusy(busy, extra) {
         const indicator = document.getElementById('agentBusy');
+        const runBtn = document.getElementById('agentRunBtn');
+        if (runBtn) runBtn.disabled = busy;
         if (busy) {
           if (!indicator) {
             const el = addAgentTool('🤔 ' + (extra || '智能体思考中') + ' <span class="ag-spin"></span>');
@@ -2572,6 +2585,107 @@ function pauseGeneration() {
         } else if (indicator) {
           indicator.remove();
         }
+      }
+
+      function renderAgentExecutionPanel(status) {
+        const panel = document.getElementById('agentExecutionPanel');
+        if (!panel) return;
+        const run = status.latest_execution;
+        if (!run) {
+          panel.style.display = 'none';
+          panel.innerHTML = '';
+          return;
+        }
+
+        const duration = Number(run.duration_seconds || 0).toFixed(1);
+        const history = status.execution_history || [];
+        const jobId = agentSessionId || status.session_id || '';
+        const links = [];
+        if (run.report_file) links.push({ name: '执行报告', file: run.report_file });
+        if (run.junit_file) links.push({ name: 'JUnit 结果', file: run.junit_file });
+        if (run.log_file) links.push({ name: '执行日志', file: run.log_file });
+        if (run.artifacts_file) links.push({ name: '失败证据包', file: run.artifacts_file });
+
+        let html =
+          '<div class="ag-exec-title">' +
+          '<span>最近回归结果</span>' +
+          '<span style="font-size:12px;color:' + (run.all_passed ? '#16a34a' : '#dc2626') + ';">' +
+          (run.all_passed ? '全部通过' : '存在失败') +
+          '</span>' +
+          '</div>' +
+          '<div class="ag-exec-stats">' +
+          '<span class="ag-exec-stat pass">通过 ' + run.passed + '</span>' +
+          '<span class="ag-exec-stat fail">失败 ' + run.failed + '</span>' +
+          '<span class="ag-exec-stat fail">错误 ' + run.errors + '</span>' +
+          '<span class="ag-exec-stat">跳过 ' + run.skipped + '</span>' +
+          '<span class="ag-exec-stat">总数 ' + run.total + '</span>' +
+          '<span class="ag-exec-stat">耗时 ' + duration + ' 秒</span>' +
+          '</div>';
+
+        if (links.length) {
+          html += '<div class="ag-exec-links">';
+          links.forEach(l => {
+            const url = '/download/' + encodeURIComponent(jobId) + '/' + encodeURIComponent(l.file);
+            html += '<a class="ag-download" href="' + agentEscape(url) + '">' + agentEscape(l.name) + '</a>';
+          });
+          html += '</div>';
+        }
+
+        if (history.length) {
+          html += '<div class="ag-exec-history"><b>最近回归</b>';
+          history.slice(0, 5).forEach(item => {
+            const statusText = item.all_passed ? '通过' : '失败';
+            const color = item.all_passed ? '#16a34a' : '#dc2626';
+            html +=
+              '<div class="ag-exec-history-item">' +
+              '<span>' + agentEscape(item.run_id || '') + '</span>' +
+              '<span style="color:' + color + ';">' + statusText + ' ' + item.passed + '/' + item.total + '</span>' +
+              '</div>';
+          });
+          html += '</div>';
+        }
+
+        panel.innerHTML = html;
+        panel.style.display = 'block';
+      }
+
+      function refreshAgentStatus() {
+        if (!agentSessionId) return Promise.resolve();
+        return fetch('/agent-history?session_id=' + encodeURIComponent(agentSessionId))
+          .then(res => res.json())
+          .then(data => {
+            if (!data.exists) return;
+            renderAgentExecutionPanel(data.status || {});
+          })
+          .catch(() => {});
+      }
+
+      function runAgentRegression() {
+        if (agentBusy) return;
+        if (!agentSessionId) {
+          addAgentMessage('error', '请先生成自动化脚本，再执行一键回归。');
+          return;
+        }
+
+        agentBusy = true;
+        setAgentBusy(true, '正在执行整体回归');
+        const form = new FormData();
+        form.append('session_id', agentSessionId);
+
+        fetch('/agent-run', { method: 'POST', body: form })
+          .then(resp => {
+            if (resp.status === 401) {
+              addAgentMessage('error', '访问令牌已失效，请刷新页面重新登录。');
+              throw new Error('unauthorized');
+            }
+            return readAgentStream(resp);
+          })
+          .catch(err => addAgentMessage('error', '一键回归失败：' + err))
+          .finally(() => {
+            agentBusy = false;
+            setAgentBusy(false);
+            refreshAgentStatus();
+          });
       }
 
       let agentToolTimer = null;
@@ -2823,6 +2937,7 @@ function pauseGeneration() {
 
       // ---------- 页面加载时恢复历史会话与进度 ----------
       function renderAgentStatus(status) {
+        renderAgentExecutionPanel(status);
         const parts = [];
         if (status.requirement_chars) parts.push('需求上下文 ' + status.requirement_chars + ' 字符');
         if (status.total_cases) {
