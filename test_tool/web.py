@@ -22,7 +22,13 @@ from .core.logging import setup_logging, get_logger
 from .core.models import ReviewResult
 from .utils.file_utils import SUPPORTED_EXTENSIONS, IMAGE_EXTENSIONS
 from .parsers.image_parser import analyze_ui_image
-from .llm.config_loader import load_llm_config, find_env_file
+from .llm.config_loader import (
+    activate_web_llm_profile,
+    find_env_file,
+    list_web_llm_profiles,
+    load_llm_config,
+    save_web_llm_profile,
+)
 from .agent import TestAgent, get_or_create_session, remove_session
 from .agent.tools import ToolContext, run_automation_code
 
@@ -239,6 +245,7 @@ def index():
     llm_config = load_llm_config()
     llm_available = llm_config.api_key is not None and len(llm_config.api_key) > 10
     vision_available = llm_config.has_vision_model
+    llm_profiles = list_web_llm_profiles()
 
     projects = []
     if HAS_KNOWLEDGE:
@@ -252,9 +259,63 @@ def index():
         "index.html",
         llm_available=llm_available,
         vision_available=vision_available,
+        llm_provider=llm_config.provider,
+        llm_model=llm_config.model_name,
+        llm_profiles=llm_profiles,
         projects=projects,
         has_knowledge=HAS_KNOWLEDGE,
     )
+
+
+def _llm_config_payload() -> dict:
+    config = load_llm_config()
+    profiles = list_web_llm_profiles()
+    return {
+        "success": True,
+        "provider": config.provider,
+        "model_name": config.model_name,
+        "available": bool(config.api_key and len(config.api_key) > 10),
+        "active_profile": profiles.get("active_profile"),
+        "profiles": profiles.get("profiles", []),
+    }
+
+
+@app.get("/api/llm/config")
+def get_llm_config_api():
+    return jsonify(_llm_config_payload())
+
+
+@app.post("/api/llm/config")
+def save_llm_config_api():
+    data = request.get_json(silent=True) or {}
+    try:
+        save_web_llm_profile(
+            name=str(data.get("name") or ""),
+            provider=str(data.get("provider") or ""),
+            model_name=str(data.get("model_name") or ""),
+            api_key=str(data.get("api_key") or ""),
+            base_url=str(data.get("base_url") or ""),
+            activate=data.get("activate", True),
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except OSError as exc:
+        logger.error("保存模型配置失败: " + str(exc))
+        return jsonify({"success": False, "error": "保存失败，请检查本机配置文件权限。"}), 500
+    return jsonify(_llm_config_payload())
+
+
+@app.post("/api/llm/switch")
+def switch_llm_config_api():
+    data = request.get_json(silent=True) or {}
+    try:
+        activate_web_llm_profile(str(data.get("name") or ""))
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except OSError as exc:
+        logger.error("切换模型配置失败: " + str(exc))
+        return jsonify({"success": False, "error": "切换失败，请检查本机配置文件权限。"}), 500
+    return jsonify(_llm_config_payload())
 
 
 @app.post("/generate")

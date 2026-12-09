@@ -271,6 +271,7 @@
       .llm-status.available { color: #10b981; }
       .llm-status.unavailable { color: #f59e0b; }
       .llm-status.unavailable a { color: #667eea; }
+      .header-actions { margin-left: auto; display: flex; gap: 8px; }
       .kb-btn {
         background: transparent;
         border: 1px solid rgba(255,255,255,0.5);
@@ -282,7 +283,7 @@
         align-items: center;
         gap: 4px;
         transition: all 0.2s;
-        margin-left: auto;
+        margin-left: 0;
       }
       .kb-btn:hover { background: rgba(255,255,255,0.1); border-color: #fff; }
       .kb-modal {
@@ -931,6 +932,14 @@
       .pause-btn { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
       .stop-btn { background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%); }
       .resume-btn { background: linear-gradient(135deg, #10b981 0%, #059669 100%); }
+      .model-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+      .model-secondary-btn { background: #f3f4f6; color: #374151; }
+      .model-message { min-height: 20px; margin-top: 12px; font-size: 13px; color: #6b7280; }
+      .model-message.error { color: #ef4444; }
+      .model-message.success { color: #10b981; }
+      @media (max-width: 640px) {
+        .model-form-grid { grid-template-columns: 1fr; }
+      }
     </style>
   </head>
   <body>
@@ -938,12 +947,20 @@
       <div class="chat-header">
         <h1>测试用例生成助手</h1>
         <span class="subtitle">智能生成 + 用例评审 + 自动修复 + 知识库</span>
+        <div class="header-actions">
+        <button class="kb-btn" onclick="showLLMModal()" title="大模型配置与切换">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
         <button class="kb-btn" onclick="showKnowledgeModal()" title="知识库管理">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
             <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-17A2.5 2.5 0 0 1 6.5 2z"></path>
           </svg>
         </button>
+        </div>
       </div>
 
       <div class="tab-bar">
@@ -1219,9 +1236,9 @@
 
               <div class="llm-status {% if llm_available %}available{% else %}unavailable{% endif %}">
                 {% if llm_available %}
-                LLM已配置，可使用智能生成模式{% if vision_available %}（含UI截图识别）{% endif %}
+                LLM已配置：{{ llm_provider }} / {{ llm_model }}，可使用智能生成模式{% if vision_available %}（含UI截图识别）{% endif %}
                 {% else %}
-                LLM未配置，请设置环境变量 <code>LLM_API_KEY</code>（<a href="https://platform.deepseek.com/api_keys" target="_blank">获取DeepSeek API Key</a>）
+                LLM未配置，请点击右上角“模型设置”完成配置
                 {% endif %}
               </div>
             </div>
@@ -1689,6 +1706,57 @@
       </div><!-- end tabAgent -->
 
     </div><!-- end chat-container -->
+
+    <!-- 大模型配置弹窗 -->
+    <div class="kb-modal" id="llmModal">
+      <div class="kb-modal-content">
+        <div class="kb-modal-header">
+          <h2>大模型配置与切换</h2>
+          <button class="kb-modal-close" onclick="hideLLMModal()">&times;</button>
+        </div>
+        <div class="kb-modal-body">
+          <div class="model-form-grid">
+            <div class="model-form-item">
+              <label for="llmProfileSelect">已保存配置</label>
+              <select id="llmProfileSelect" onchange="selectLLMProfile(this.value)"></select>
+            </div>
+            <div class="model-form-item">
+              <label for="llmProfileName">配置名称</label>
+              <input type="text" id="llmProfileName" placeholder="例如：DeepSeek 常用">
+            </div>
+            <div class="model-form-item">
+              <label for="llmProvider">服务商</label>
+              <select id="llmProvider">
+                <option value="deepseek">DeepSeek</option>
+                <option value="openai">OpenAI / 兼容接口</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="claude">Claude</option>
+                <option value="local">本地模型</option>
+                <option value="ollama">Ollama</option>
+              </select>
+            </div>
+            <div class="model-form-item">
+              <label for="llmModelName">模型名称</label>
+              <input type="text" id="llmModelName" placeholder="例如：deepseek-chat">
+            </div>
+            <div class="model-form-item full">
+              <label for="llmBaseUrl">接口地址（可选，OpenAI 兼容服务常用）</label>
+              <input type="text" id="llmBaseUrl" placeholder="留空使用服务商默认地址">
+            </div>
+            <div class="model-form-item full">
+              <label for="llmApiKey">API Key（留空表示沿用已保存密钥）</label>
+              <input type="password" id="llmApiKey" placeholder="保存后不会在页面回显">
+            </div>
+          </div>
+          <div class="model-message" id="llmConfigMessage"></div>
+          <div class="model-actions">
+            <button type="button" class="model-secondary-btn" onclick="hideLLMModal()">关闭</button>
+            <button type="button" class="model-switch-btn" onclick="switchLLMProfile()">切换到当前选中配置</button>
+            <button type="button" class="model-save-btn" onclick="saveLLMProfile()">保存并启用</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <!-- 知识库管理弹窗 -->
     <div class="kb-modal" id="kbModal">
@@ -2370,6 +2438,149 @@ function pauseGeneration() {
           btn.textContent = '已复制';
           setTimeout(function() { btn.textContent = '复制代码'; }, 2000);
         });
+      }
+
+      // ========== 大模型配置与切换 ==========
+      function showLLMModal() {
+        document.getElementById('llmModal').classList.add('active');
+        loadLLMConfig();
+      }
+
+      function hideLLMModal() {
+        document.getElementById('llmModal').classList.remove('active');
+      }
+
+      function setLLMMessage(message, type) {
+        const el = document.getElementById('llmConfigMessage');
+        el.textContent = message || '';
+        el.className = 'model-message' + (type ? ' ' + type : '');
+      }
+
+      function updateLLMStatus(data) {
+        document.querySelectorAll('.llm-status').forEach(function(el) {
+          el.classList.remove('available', 'unavailable');
+          if (data.available) {
+            el.classList.add('available');
+            el.textContent = 'LLM已配置：' + data.provider + ' / ' + data.model_name +
+              '，可使用智能生成模式' + (data.vision_available ? '（含UI截图识别）' : '');
+          } else {
+            el.classList.add('unavailable');
+            el.textContent = 'LLM未配置，请点击右上角“模型设置”完成配置';
+          }
+        });
+      }
+
+      function renderLLMProfiles(data) {
+        const select = document.getElementById('llmProfileSelect');
+        select.innerHTML = '';
+        const profiles = data.profiles || [];
+        if (!profiles.length) {
+          const option = document.createElement('option');
+          option.value = '';
+          option.textContent = '暂无已保存配置';
+          select.appendChild(option);
+          return;
+        }
+        profiles.forEach(function(profile) {
+          const option = document.createElement('option');
+          option.value = profile.name;
+          option.textContent = profile.name + '（' + profile.provider + ' / ' + profile.model_name + '）';
+          if (profile.name === data.active_profile) option.selected = true;
+          select.appendChild(option);
+        });
+        selectLLMProfile(select.value);
+      }
+
+      function selectLLMProfile(name) {
+        fetch('/api/llm/config')
+          .then(function(res) { return res.json(); })
+          .then(function(data) {
+            const profile = (data.profiles || []).find(function(item) { return item.name === name; });
+            if (!profile) return;
+            document.getElementById('llmProfileName').value = profile.name;
+            document.getElementById('llmProvider').value = profile.provider;
+            document.getElementById('llmModelName').value = profile.model_name;
+            document.getElementById('llmBaseUrl').value = profile.base_url || '';
+            document.getElementById('llmApiKey').value = '';
+            setLLMMessage(
+              profile.has_api_key ? '已保存密钥：' + profile.api_key_masked : '该配置还没有保存 API Key',
+              profile.has_api_key ? '' : 'error'
+            );
+          })
+          .catch(function() { setLLMMessage('加载模型配置失败', 'error'); });
+      }
+
+      function loadLLMConfig() {
+        fetch('/api/llm/config')
+          .then(function(res) { return res.json(); })
+          .then(function(data) {
+            updateLLMStatus(data);
+            renderLLMProfiles(data);
+            if (!(data.profiles || []).length) {
+              document.getElementById('llmProfileName').value = '默认配置';
+              document.getElementById('llmProvider').value = data.provider || 'deepseek';
+              document.getElementById('llmModelName').value = data.model_name || 'deepseek-chat';
+              document.getElementById('llmBaseUrl').value = '';
+              document.getElementById('llmApiKey').value = '';
+              setLLMMessage('还没有保存配置，填写后点击“保存并启用”。');
+            }
+          })
+          .catch(function() { setLLMMessage('加载模型配置失败', 'error'); });
+      }
+
+      function saveLLMProfile() {
+        const payload = {
+          name: document.getElementById('llmProfileName').value.trim(),
+          provider: document.getElementById('llmProvider').value,
+          model_name: document.getElementById('llmModelName').value.trim(),
+          base_url: document.getElementById('llmBaseUrl').value.trim(),
+          api_key: document.getElementById('llmApiKey').value.trim(),
+          activate: true
+        };
+        if (!payload.name || !payload.model_name) {
+          setLLMMessage('请填写配置名称和模型名称', 'error');
+          return;
+        }
+        fetch('/api/llm/config', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload)
+        })
+          .then(function(res) { return res.json(); })
+          .then(function(data) {
+            if (!data.success) {
+              setLLMMessage(data.error || '保存失败', 'error');
+              return;
+            }
+            updateLLMStatus(data);
+            renderLLMProfiles(data);
+            setLLMMessage('模型配置已保存并启用', 'success');
+          })
+          .catch(function() { setLLMMessage('保存失败，请稍后重试', 'error'); });
+      }
+
+      function switchLLMProfile() {
+        const name = document.getElementById('llmProfileSelect').value;
+        if (!name) {
+          setLLMMessage('请先保存一套模型配置', 'error');
+          return;
+        }
+        fetch('/api/llm/switch', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({name: name})
+        })
+          .then(function(res) { return res.json(); })
+          .then(function(data) {
+            if (!data.success) {
+              setLLMMessage(data.error || '切换失败', 'error');
+              return;
+            }
+            updateLLMStatus(data);
+            renderLLMProfiles(data);
+            setLLMMessage('已切换到：' + name, 'success');
+          })
+          .catch(function() { setLLMMessage('切换失败，请稍后重试', 'error'); });
       }
 
       // ========== 知识库管理函数 ==========

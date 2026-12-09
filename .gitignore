@@ -8,3 +8,5 @@ __pycache__/
 out/
 .pytest_cache/
 .env
+llm_config.json
+.llm_profiles.json

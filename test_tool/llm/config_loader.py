@@ -9,7 +9,136 @@ from .client import LLMConfig
 
 
 CONFIG_FILE_NAME = "llm_config.json"
+WEB_CONFIG_FILE_NAME = ".llm_profiles.json"
 ENV_FILE_NAME = ".env"
+
+
+def get_llm_config_path() -> Path:
+    """Web 页面使用的本地模型配置文件路径"""
+    return Path(__file__).resolve().parents[2] / WEB_CONFIG_FILE_NAME
+
+
+def _mask_secret(value: Optional[str]) -> Optional[str]:
+    """返回脱敏密钥，仅用于确认是否已配置，不回传原文"""
+    if not value:
+        return None
+    if len(value) <= 8:
+        return "********"
+    return value[:4] + "****" + value[-4:]
+
+
+def _profile_to_config(profile: dict) -> LLMConfig:
+    return LLMConfig(
+        provider=str(profile.get("provider") or "deepseek").strip(),
+        model_name=str(profile.get("model_name") or "deepseek-chat").strip(),
+        api_key=profile.get("api_key") or None,
+        base_url=str(profile.get("base_url") or "").strip() or None,
+        reasoning_effort=profile.get("reasoning_effort") or None,
+        vision_provider=profile.get("vision_provider") or None,
+        vision_model_name=profile.get("vision_model_name") or None,
+        vision_api_key=profile.get("vision_api_key") or None,
+        vision_base_url=str(profile.get("vision_base_url") or "").strip() or None,
+    )
+
+
+def _read_web_config_document(config_path: Optional[Path] = None) -> dict:
+    path = config_path or get_llm_config_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_web_config_document(data: dict, config_path: Optional[Path] = None) -> None:
+    path = config_path or get_llm_config_path()
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def load_web_llm_config(config_path: Optional[Path] = None) -> Optional[LLMConfig]:
+    """读取 Web 保存的当前模型配置"""
+    data = _read_web_config_document(config_path)
+    profiles = data.get("profiles") if isinstance(data.get("profiles"), dict) else {}
+    active_name = data.get("active_profile")
+    if not profiles or active_name not in profiles:
+        return None
+    return _profile_to_config(profiles[active_name])
+
+
+def list_web_llm_profiles(config_path: Optional[Path] = None) -> dict:
+    """列出可切换的模型配置，密钥始终脱敏"""
+    data = _read_web_config_document(config_path)
+    raw_profiles = data.get("profiles") if isinstance(data.get("profiles"), dict) else {}
+    active_name = data.get("active_profile")
+    profiles = []
+    for name, profile in raw_profiles.items():
+        if not isinstance(profile, dict):
+            continue
+        profiles.append({
+            "name": str(name),
+            "provider": str(profile.get("provider") or "deepseek"),
+            "model_name": str(profile.get("model_name") or "deepseek-chat"),
+            "base_url": str(profile.get("base_url") or ""),
+            "api_key_masked": _mask_secret(profile.get("api_key")),
+            "has_api_key": bool(profile.get("api_key")),
+        })
+    return {"active_profile": active_name, "profiles": profiles}
+
+
+def save_web_llm_profile(
+    name: str,
+    provider: str,
+    model_name: str,
+    api_key: Optional[str] = None,
+    base_url: str = "",
+    activate: bool = True,
+    config_path: Optional[Path] = None,
+) -> dict:
+    """保存一套模型配置；api_key 为空时保留原密钥"""
+    profile_name = (name or "").strip()
+    if not profile_name:
+        raise ValueError("模型配置名称不能为空")
+    if len(profile_name) > 40:
+        raise ValueError("模型配置名称不能超过 40 个字符")
+    provider = (provider or "").strip().lower()
+    model_name = (model_name or "").strip()
+    if not provider:
+        raise ValueError("请选择模型服务商")
+    if not model_name:
+        raise ValueError("请填写模型名称")
+
+    data = _read_web_config_document(config_path)
+    profiles = data.setdefault("profiles", {})
+    old_profile = profiles.get(profile_name, {})
+    old_api_key = old_profile.get("api_key") if isinstance(old_profile, dict) else None
+
+    profiles[profile_name] = {
+        "provider": provider,
+        "model_name": model_name,
+        "api_key": (api_key or "").strip() or old_api_key,
+        "base_url": (base_url or "").strip(),
+    }
+    if activate:
+        data["active_profile"] = profile_name
+    _write_web_config_document(data, config_path)
+    return list_web_llm_profiles(config_path)
+
+
+def activate_web_llm_profile(name: str, config_path: Optional[Path] = None) -> dict:
+    """切换当前使用的模型配置"""
+    profile_name = (name or "").strip()
+    data = _read_web_config_document(config_path)
+    profiles = data.get("profiles") if isinstance(data.get("profiles"), dict) else {}
+    if profile_name not in profiles:
+        raise ValueError("要切换的模型配置不存在")
+    data["active_profile"] = profile_name
+    _write_web_config_document(data, config_path)
+    return list_web_llm_profiles(config_path)
 
 
 def find_config_file() -> Optional[Path]:
@@ -133,10 +262,15 @@ def load_llm_config_from_env() -> LLMConfig:
 
 
 def load_llm_config() -> LLMConfig:
-    """加载LLM配置，优先级：.env文件 / 环境变量 > llm_config.json
+    """加载LLM配置，优先级：Web保存的配置 > .env文件 / 环境变量 > llm_config.json
 
-    密钥等敏感信息应放在 .env（不入库），llm_config.json 仅保留非敏感默认配置。
+    Web 页面保存的配置带 active_profile 标记，优先级最高，方便用户在页面切换模型。
+    密钥等敏感信息应放在 .env（不入库），llm_config.json 不应提交到仓库。
     """
+    web_config = load_web_llm_config()
+    if web_config is not None:
+        return web_config
+
     # 优先 .env 文件
     env_file = find_env_file()
     if env_file is not None:
