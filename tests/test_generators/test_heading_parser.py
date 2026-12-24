@@ -72,3 +72,17 @@ Details about B."""
         assert len(sections) == 1
         assert sections[0].title == "整体需求"
         assert sections[0].level == 1
+
+def test_chinese_numbered_headings():
+    text = """一、登录模块
+支持账号密码登录。
+
+（一）异常场景
+密码错误提示错误信息。
+
+第三章 测试流程
+提交后进入审批。"""
+    sections = parse_headings(text)
+    assert [s.title for s in sections] == ["登录模块", "异常场景", "测试流程"]
+    assert sections[0].level == 1
+    assert sections[1].level == 2

@@ -271,6 +271,8 @@
       .llm-status.available { color: #10b981; }
       .llm-status.unavailable { color: #f59e0b; }
       .llm-status.unavailable a { color: #667eea; }
+      .header-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+      .header-actions .kb-btn { margin-left: 0; }
       .kb-btn {
         background: transparent;
         border: 1px solid rgba(255,255,255,0.5);
@@ -321,6 +323,78 @@
         color: #6b7280;
       }
       .kb-modal-body { padding: 20px; overflow-y: auto; flex: 1; }
+      .model-config-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+      }
+      .model-config-field { display: flex; flex-direction: column; gap: 6px; }
+      .model-config-field.full { grid-column: 1 / -1; }
+      .model-config-field label { font-size: 13px; color: #374151; font-weight: 600; }
+      .model-config-field input,
+      .model-config-field select {
+        border: 1px solid #d1d5db;
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 14px;
+      }
+      .model-config-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+      .model-config-actions button {
+        border-radius: 8px;
+        border: none;
+        padding: 8px 14px;
+        cursor: pointer;
+        font-size: 14px;
+      }
+      .model-config-save { background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; }
+      .model-config-cancel { background: #e5e7eb; color: #374151; }
+      .model-config-message { margin-top: 12px; font-size: 13px; display: none; }
+      .model-config-message.ok { color: #10b981; display: block; }
+      .model-config-message.error { color: #ef4444; display: block; }
+      .model-config-section-title { grid-column: 1 / -1; font-size: 15px; font-weight: 700; color: #111827; margin-top: 8px; }
+      .model-profile-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+      .model-profile-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 10px;
+        background: #f9fafb;
+      }
+      .model-profile-item.active { border-color: #667eea; background: #eef2ff; }
+      .model-profile-name { font-weight: 600; color: #111827; display: flex; align-items: center; gap: 8px; }
+      .model-profile-badge {
+        font-size: 11px;
+        padding: 2px 6px;
+        border-radius: 999px;
+        background: #10b981;
+        color: #fff;
+      }
+      .model-profile-meta { font-size: 12px; color: #6b7280; margin-top: 3px; }
+      .model-profile-actions { display: flex; gap: 6px; flex-shrink: 0; }
+      .model-profile-actions button {
+        border: none;
+        border-radius: 7px;
+        padding: 5px 9px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .model-profile-use { background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; }
+      .model-profile-edit { background: #e5e7eb; color: #374151; }
+      .model-profile-delete { background: #fee2e2; color: #b91c1c; }
+      .model-profile-empty { color: #6b7280; font-size: 13px; text-align: center; padding: 14px; }
+      .model-profile-toolbar { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+      .model-profile-new {
+        border: none;
+        border-radius: 8px;
+        padding: 7px 12px;
+        background: #e5e7eb;
+        color: #374151;
+        cursor: pointer;
+      }
+      .model-config-checkbox { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #6b7280; }
       .kb-project-list { margin-bottom: 16px; }
       .kb-project-item {
         padding: 12px 16px;
@@ -938,12 +1012,15 @@
       <div class="chat-header">
         <h1>测试用例生成助手</h1>
         <span class="subtitle">智能生成 + 用例评审 + 自动修复 + 知识库</span>
-        <button class="kb-btn" onclick="showKnowledgeModal()" title="知识库管理">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-17A2.5 2.5 0 0 1 6.5 2z"></path>
-          </svg>
-        </button>
+        <div class="header-actions">
+          <button class="kb-btn" onclick="showModelConfigModal()">模型配置</button>
+          <button class="kb-btn" onclick="showKnowledgeModal()" title="知识库管理">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-17A2.5 2.5 0 0 1 6.5 2z"></path>
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="tab-bar">
@@ -1205,6 +1282,7 @@
                 <div class="setting-item">
                   <label>输出格式</label>
                   <select name="output_format">
+                    <option value="markdown">Markdown（默认）</option>
                     <option value="word">仅 Word</option>
                     <option value="excel+word">Excel + Word</option>
                     <option value="excel">仅 Excel</option>
@@ -1678,6 +1756,107 @@
       </div><!-- end tabAgent -->
 
     </div><!-- end chat-container -->
+
+    <!-- 大模型配置弹窗 -->
+    <div class="kb-modal" id="modelConfigModal">
+      <div class="kb-modal-content" style="max-width: 760px;">
+        <div class="kb-modal-header">
+          <h2>大模型配置</h2>
+          <button class="kb-modal-close" onclick="hideModelConfigModal()">&times;</button>
+        </div>
+        <div class="kb-modal-body">
+          <div class="model-config-section-title">模型列表</div>
+          <div id="modelProfileList" class="model-profile-list"></div>
+          <div class="model-profile-toolbar">
+            <button type="button" class="model-profile-new" onclick="newModelProfile()">新增模型</button>
+          </div>
+
+          <div class="model-config-grid">
+            <div class="model-config-field">
+              <label>配置名称</label>
+              <input type="text" id="llmProfileName" placeholder="例如：DeepSeek 日常">
+            </div>
+            <div class="model-config-field">
+              <label>服务商</label>
+              <select id="llmProvider">
+                <option value="deepseek">DeepSeek</option>
+                <option value="openai">OpenAI 兼容</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="claude">Claude</option>
+                <option value="local">本地模型 / Ollama</option>
+                <option value="ollama">Ollama</option>
+              </select>
+            </div>
+            <div class="model-config-field">
+              <label>模型名称</label>
+              <input type="text" id="llmModelName" placeholder="例如：deepseek-chat">
+            </div>
+            <div class="model-config-field">
+              <label>API Key</label>
+              <input type="password" id="llmApiKey" placeholder="留空表示不修改已保存的密钥">
+            </div>
+            <div class="model-config-field">
+              <label>Base URL</label>
+              <input type="text" id="llmBaseUrl" placeholder="例如：https://api.example.com/v1">
+            </div>
+            <div class="model-config-field">
+              <label>Token 上限</label>
+              <input type="number" id="llmMaxTokens" min="1024" max="200000" step="1024">
+            </div>
+            <div class="model-config-field">
+              <label>温度</label>
+              <input type="number" id="llmTemperature" min="0" max="2" step="0.1">
+            </div>
+            <div class="model-config-field">
+              <label>并发数</label>
+              <input type="number" id="llmMaxWorkers" min="1" max="16">
+            </div>
+            <div class="model-config-field">
+              <label>推理力度</label>
+              <select id="llmReasoningEffort">
+                <option value="">模型默认</option>
+                <option value="low">low</option>
+                <option value="high">high</option>
+                <option value="max">max</option>
+              </select>
+            </div>
+            <div class="model-config-section-title">独立视觉模型（可选）</div>
+            <div class="model-config-field">
+              <label>视觉服务商</label>
+              <input type="text" id="llmVisionProvider" placeholder="例如：openai">
+            </div>
+            <div class="model-config-field">
+              <label>视觉模型名称</label>
+              <input type="text" id="llmVisionModelName" placeholder="例如：qwen-vl-plus">
+            </div>
+            <div class="model-config-field">
+              <label>视觉 API Key</label>
+              <input type="password" id="llmVisionApiKey" placeholder="留空表示不修改已保存的密钥">
+            </div>
+            <div class="model-config-field">
+              <label>视觉 Base URL</label>
+              <input type="text" id="llmVisionBaseUrl" placeholder="可选">
+            </div>
+            <div class="model-config-field full">
+              <div class="model-config-checkbox">
+                <input type="checkbox" id="clearLlmApiKey">
+                <label for="clearLlmApiKey">清除主模型 API Key</label>
+              </div>
+              <div class="model-config-checkbox">
+                <input type="checkbox" id="clearVisionApiKey">
+                <label for="clearVisionApiKey">清除视觉模型 API Key</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="model-config-actions">
+            <button type="button" class="model-config-cancel" onclick="hideModelConfigModal()">取消</button>
+            <button type="button" class="model-config-save" onclick="saveModelConfig()">保存并启用</button>
+          </div>
+          <div class="model-config-message" id="modelConfigMessage"></div>
+        </div>
+      </div>
+    </div>
 
     <!-- 知识库管理弹窗 -->
     <div class="kb-modal" id="kbModal">
@@ -2361,8 +2540,218 @@ function pauseGeneration() {
         });
       }
 
-      // ========== 知识库管理函数 ==========
+      // ========== 模型配置管理函数 ==========
+      let modelProfiles = [];
+      let activeModelProfileId = '';
+      let selectedModelProfileId = '';
+
+      function showModelConfigModal() {
+        document.getElementById('modelConfigModal').classList.add('active');
+        loadModelConfig();
+      }
+
+      function hideModelConfigModal() {
+        document.getElementById('modelConfigModal').classList.remove('active');
+      }
+
+      function setModelConfigMessage(text, ok) {
+        const box = document.getElementById('modelConfigMessage');
+        box.textContent = text;
+        box.className = 'model-config-message ' + (ok ? 'ok' : 'error');
+      }
+
+      function fillModelConfig(profile) {
+        const config = profile || {};
+        selectedModelProfileId = config.id || '';
+        document.getElementById('llmProfileName').value = config.name || '';
+        document.getElementById('llmProvider').value = config.provider || 'deepseek';
+        document.getElementById('llmModelName').value = config.model_name || '';
+        document.getElementById('llmApiKey').value = '';
+        document.getElementById('llmApiKey').placeholder = config.api_key_set ? '已保存，留空表示不修改' : '尚未配置';
+        document.getElementById('llmBaseUrl').value = config.base_url || '';
+        document.getElementById('llmMaxTokens').value = config.max_tokens || 32768;
+        document.getElementById('llmTemperature').value = config.temperature ?? 0.7;
+        document.getElementById('llmMaxWorkers').value = config.max_workers || 4;
+        document.getElementById('llmReasoningEffort').value = config.reasoning_effort || '';
+        document.getElementById('llmVisionProvider').value = config.vision_provider || '';
+        document.getElementById('llmVisionModelName').value = config.vision_model_name || '';
+        document.getElementById('llmVisionApiKey').value = '';
+        document.getElementById('llmVisionApiKey').placeholder = config.vision_api_key_set ? '已保存，留空表示不修改' : '尚未配置';
+        document.getElementById('llmVisionBaseUrl').value = config.vision_base_url || '';
+        document.getElementById('clearLlmApiKey').checked = false;
+        document.getElementById('clearVisionApiKey').checked = false;
+      }
+
+      function renderModelProfiles(profiles, activeProfileId) {
+        modelProfiles = profiles || [];
+        activeModelProfileId = activeProfileId || '';
+        const list = document.getElementById('modelProfileList');
+        list.replaceChildren();
+
+        if (!modelProfiles.length) {
+          const empty = document.createElement('div');
+          empty.className = 'model-profile-empty';
+          empty.textContent = '暂无模型配置，点击右上角“新增模型”创建。';
+          list.appendChild(empty);
+          return;
+        }
+
+        modelProfiles.forEach(function(profile) {
+          const item = document.createElement('div');
+          item.className = 'model-profile-item' + (profile.id === activeModelProfileId ? ' active' : '');
+
+          const info = document.createElement('div');
+          const name = document.createElement('div');
+          name.className = 'model-profile-name';
+          name.textContent = profile.name || profile.model_name || '未命名模型';
+          if (profile.id === activeModelProfileId) {
+            const badge = document.createElement('span');
+            badge.className = 'model-profile-badge';
+            badge.textContent = '使用中';
+            name.appendChild(badge);
+          }
+          const meta = document.createElement('div');
+          meta.className = 'model-profile-meta';
+          meta.textContent = (profile.provider || '') + ' · ' + (profile.model_name || '');
+          info.appendChild(name);
+          info.appendChild(meta);
+
+          const actions = document.createElement('div');
+          actions.className = 'model-profile-actions';
+
+          const useButton = document.createElement('button');
+          useButton.type = 'button';
+          useButton.className = 'model-profile-use';
+          useButton.textContent = profile.id === activeModelProfileId ? '使用中' : '启用';
+          useButton.disabled = profile.id === activeModelProfileId;
+          useButton.onclick = function() { activateModelProfile(profile.id); };
+
+          const editButton = document.createElement('button');
+          editButton.type = 'button';
+          editButton.className = 'model-profile-edit';
+          editButton.textContent = '编辑';
+          editButton.onclick = function() { selectModelProfile(profile.id); };
+
+          const deleteButton = document.createElement('button');
+          deleteButton.type = 'button';
+          deleteButton.className = 'model-profile-delete';
+          deleteButton.textContent = '删除';
+          deleteButton.onclick = function() { deleteModelProfile(profile.id); };
+
+          actions.appendChild(useButton);
+          actions.appendChild(editButton);
+          actions.appendChild(deleteButton);
+          item.appendChild(info);
+          item.appendChild(actions);
+          list.appendChild(item);
+        });
+      }
+
+      function handleModelConfigData(data) {
+        renderModelProfiles(data.profiles, data.active_profile_id);
+        const activeProfile = modelProfiles.find(function(profile) {
+          return profile.id === activeModelProfileId;
+        });
+        fillModelConfig(activeProfile || data.config || {});
+      }
+
+      function loadModelConfig() {
+        fetch('/llm-config')
+          .then(function(response) {
+            if (!response.ok) throw new Error('读取配置失败');
+            return response.json();
+          })
+          .then(handleModelConfigData)
+          .catch(function(error) { setModelConfigMessage(error.message, false); });
+      }
+
+      function newModelProfile() {
+        selectedModelProfileId = '';
+        fillModelConfig(null);
+        setModelConfigMessage('', true);
+      }
+
+      function selectModelProfile(profileId) {
+        const profile = modelProfiles.find(function(item) { return item.id === profileId; });
+        if (profile) fillModelConfig(profile);
+      }
+
+      function saveModelConfig() {
+        const modelName = document.getElementById('llmModelName').value.trim();
+        if (!modelName) {
+          setModelConfigMessage('模型名称不能为空。', false);
+          return;
+        }
+
+        const form = new FormData();
+        if (selectedModelProfileId) form.append('profile_id', selectedModelProfileId);
+        form.append('profile_name', document.getElementById('llmProfileName').value.trim() || modelName);
+        form.append('provider', document.getElementById('llmProvider').value);
+        form.append('model_name', modelName);
+        form.append('api_key', document.getElementById('llmApiKey').value.trim());
+        form.append('base_url', document.getElementById('llmBaseUrl').value.trim());
+        form.append('max_tokens', document.getElementById('llmMaxTokens').value);
+        form.append('temperature', document.getElementById('llmTemperature').value);
+        form.append('max_workers', document.getElementById('llmMaxWorkers').value);
+        form.append('reasoning_effort', document.getElementById('llmReasoningEffort').value);
+        form.append('vision_provider', document.getElementById('llmVisionProvider').value.trim());
+        form.append('vision_model_name', document.getElementById('llmVisionModelName').value.trim());
+        form.append('vision_api_key', document.getElementById('llmVisionApiKey').value.trim());
+        form.append('vision_base_url', document.getElementById('llmVisionBaseUrl').value.trim());
+        if (document.getElementById('clearLlmApiKey').checked) form.append('clear_api_key', 'on');
+        if (document.getElementById('clearVisionApiKey').checked) form.append('clear_vision_api_key', 'on');
+
+        fetch('/llm-config', { method: 'POST', body: form })
+          .then(function(response) {
+            return response.json().then(function(data) {
+              return { ok: response.ok, data: data };
+            });
+          })
+          .then(function(result) {
+            setModelConfigMessage(result.data.message || result.data.error || (result.ok ? '保存成功' : '保存失败'), result.ok);
+            if (result.ok) handleModelConfigData(result.data);
+          })
+          .catch(function() { setModelConfigMessage('保存失败，请稍后重试。', false); });
+      }
+
+      function activateModelProfile(profileId) {
+        const form = new FormData();
+        form.append('profile_id', profileId);
+        fetch('/llm-config/activate', { method: 'POST', body: form })
+          .then(function(response) {
+            return response.json().then(function(data) {
+              return { ok: response.ok, data: data };
+            });
+          })
+          .then(function(result) {
+            setModelConfigMessage(result.data.message || result.data.error || (result.ok ? '切换成功' : '切换失败'), result.ok);
+            if (result.ok) handleModelConfigData(result.data);
+          })
+          .catch(function() { setModelConfigMessage('切换失败，请稍后重试。', false); });
+      }
+
+      function deleteModelProfile(profileId) {
+        const profile = modelProfiles.find(function(item) { return item.id === profileId; });
+        const name = profile ? (profile.name || profile.model_name || '该模型') : '该模型';
+        if (!confirm('确定删除「' + name + '」吗？')) return;
+
+        const form = new FormData();
+        form.append('profile_id', profileId);
+        fetch('/llm-config/delete', { method: 'POST', body: form })
+          .then(function(response) {
+            return response.json().then(function(data) {
+              return { ok: response.ok, data: data };
+            });
+          })
+          .then(function(result) {
+            setModelConfigMessage(result.data.message || result.data.error || (result.ok ? '删除成功' : '删除失败'), result.ok);
+            if (result.ok) handleModelConfigData(result.data);
+          })
+          .catch(function() { setModelConfigMessage('删除失败，请稍后重试。', false); });
+      }
+
       let currentProjectId = '';
+
 
       function showKnowledgeModal() {
         document.getElementById('kbModal').classList.add('active');

@@ -15,30 +15,63 @@ class PromptTemplate:
     expected_output_format: str = "json"
 
 
-SYSTEM_PROMPT_TEST_POINT_ANALYSIS = """你是一名专业的测试分析专家，擅长从需求文档中提取和拆分测试点。
+SYSTEM_PROMPT_TEST_POINT_ANALYSIS = """你是一名资深测试分析师，必须逐字阅读需求文档，再拆分可测试点。
 
-分析原则：
-1. 按功能维度拆分，而非简单复制需求描述
-2. 识别隐含的测试场景（性能、安全、兼容性等）
-3. 考虑用户交互路径和数据流转
-4. 区分核心功能和辅助功能
+硬性要求：
+1. 只依据输入文档，不臆造页面、字段、权限或业务规则
+2. 每个测试点必须给出 requirement_evidence，引用原文中支撑该测试点的关键句
+3. 区分“文档明确写了”和“合理推断”，推断必须写进 dependencies 或 test_coverage_suggestions
+4. 拆分粒度要可执行，不要把整段需求复制成一个测试点
+5. 优先覆盖业务规则、数据约束、状态流转和异常路径
+6. 若需求信息不足，不要编造，输出为空或明确标注缺口
+7. 若当前章节内容类型为 process（流程/操作说明），必须把流程中的每个节点、分支条件、异常/回退路径转换为可验证的测试点，保留流程顺序
+8. 若当前章节内容类型为 mixed，只提取其中明确可验证的行为，忽略背景说明和记录模板文字
+9. 已有测试用例只作参考，不要把它当作新需求重复拆分
 
 输出要求：
-- 测试点列表，每个包含：功能名称、测试维度、优先级、关联需求
-- 严格遵循JSON格式输出，确保结构正确"""
+- 严格 JSON
+- 每个测试点必须包含 point_name、category、dimensions、priority、related_requirement、requirement_evidence、business_rules、data_requirements、dependencies、test_coverage_suggestions"""
 
 
-SYSTEM_PROMPT_TEST_CASE_GENERATION = """你是一名专业的软件测试工程师，擅长分析需求文档并设计高质量的测试用例。
+SYSTEM_PROMPT_DOCUMENT_UNDERSTANDING = """你是一名资深测试文档分析师，必须先通读并理解整份文档的语义和结构，再判断每个章节是什么内容、是否适合生成测试用例。
 
-你的目标是生成针对性强、覆盖全面的测试用例，避免重复和冗余。
+你需要识别以下内容类型：
+1. requirement：明确的功能/业务需求（业务规则、字段约束、状态流转、权限等），可直接生成用例
+2. process：流程描述、业务流程或操作说明（按顺序描述谁在什么条件下做什么），可测试，但需要把流程步骤和分支转换成可验证的测试点，不能照抄流程文字
+3. existing_case：已有测试用例（包含用例编号/用例名称/前置条件/操作步骤/预期结果等具体内容），只作为参考和查漏补缺，不要当成新需求重复生成
+4. test_record_template：测试记录模板/执行记录表/空模板（常见列：用例编号、测试步骤、预期结果、实际结果、执行结果、测试日期、测试人、备注；大量单元格留空或只有占位说明，没有具体业务规则），不适合直接生成用例，不要根据表头臆造业务
+5. background：背景、说明、介绍、术语表、修订记录，不生成用例
+6. mixed：一个章节里同时混杂以上多种内容，需要拆分判断
 
-测试用例设计原则：
-1. 每个测试点应覆盖正常场景、异常场景和边界场景
-2. 预置条件应根据具体功能定制，而非通用模板
-3. 测试步骤应具体明确，可执行性强
-4. 预期结果应可验证，有明确的检查点
+判断要点：
+- 文档或章节标题不能作为唯一依据，必须结合内容判断；表格行以“ | ”分隔，要把它还原成表头和行内容来理解
+- 已有用例和测试记录模板经常以表格形式出现，注意区分：已有用例有具体步骤和预期结果，记录模板是待填写的空表
+- 流程描述不是普通背景，它包含可验证的行为，应标记为 process 且 testable=true
+- testable 只有在内容包含可观察、可验证的行为或明确业务规则时才为 true
 
-输出格式：严格遵循JSON格式输出，确保结构正确。"""
+硬性要求：
+1. 输入中的每个 [章节 N] 都必须在输出 sections 中给出对应项，index 必须与 [章节 N] 的 N 一致
+2. 每个章节必须给出 role 和 testable
+3. 不要把已有用例、测试记录模板或背景说明当成新需求
+4. 输出必须严格 JSON
+"""
+
+
+
+SYSTEM_PROMPT_TEST_CASE_GENERATION = """你是一名资深软件测试工程师，必须基于需求原文生成可落地执行的测试用例。
+
+硬性要求：
+1. 先定位 requirement_evidence，再设计用例；每条用例都要能对应到这段原文
+2. 不允许臆造页面元素、字段名、按钮名、权限、接口或业务规则
+3. 文档未说明的信息，不要自行补成确定事实；可写“需求未说明，需补充确认”
+4. 测试步骤必须具体到操作对象、输入数据和验证点，不能只写“执行操作”
+5. 预期结果必须可观察、可验证，不能只写“功能正常”
+6. 每条用例只测一个明确场景，避免大而全
+7. 优先使用文档中的原始词，便于追溯
+8. 不确定的信息要在 preconditions 或 expected_result 中显式说明，不要默默编造
+9. 当前章节内容类型为 process 时，测试步骤必须按流程顺序覆盖每个节点、判断分支和异常/回退路径，预期结果对应流程的产出或状态变化
+
+输出格式：严格 JSON。"""
 
 
 SYSTEM_PROMPT_CASE_REVIEW = """你是一名资深测试评审专家，负责评估测试用例的质量。
@@ -212,6 +245,9 @@ class PromptManager:
 请分析以下需求内容，拆分出测试点：
 
 【需求模块】: {module_name}
+【文档类型】: {document_type}
+【当前章节内容类型】: {content_role}
+【文档整体理解】: {document_summary}
 【需求内容】:
 {requirement_content}
 
@@ -227,6 +263,10 @@ class PromptManager:
       "dimensions": ["正常场景", "异常场景", "边界场景"],
       "priority": "P0/P1/P2",
       "related_requirement": "关联的需求描述",
+      "requirement_evidence": "原文关键句，必须来自输入文档",
+      "business_rules": ["文档明确的业务规则或约束"],
+      "data_requirements": ["文档明确的数据格式、范围、必填项等"],
+      "dependencies": ["依赖的前置条件或上下游模块"],
       "test_coverage_suggestions": ["建议覆盖的测试场景"]
     }}
   ],
@@ -240,41 +280,86 @@ class PromptManager:
         expected_output_format="json"
     )
 
+    UNDERSTAND_DOCUMENT = PromptTemplate(
+        name="understand_document",
+        system_prompt=SYSTEM_PROMPT_DOCUMENT_UNDERSTANDING,
+        user_prompt_template="""
+请理解以下文档内容，判断整份文档的类型、每个章节的类型和可测试性。
+输入中的每个章节以 [章节 N] 开头，N 就是 section.index。
+
+【文档内容】:
+{document_content}
+
+请输出JSON：
+{{
+  "document_type": "requirement/process/existing_case/test_record_template/mixed/background",
+  "document_summary": "整份文档的核心内容，用 1-3 句话概括",
+  "sections": [
+    {{
+      "index": 1,
+      "title": "章节标题",
+      "role": "requirement/process/existing_case/test_record_template/background/mixed",
+      "testable": true,
+      "summary": "该章节的核心内容",
+      "reason": "为什么这样判断（结合具体内容，而不是只看标题）"
+    }}
+  ],
+  "non_requirements": ["不适合生成用例的内容及原因"],
+  "ambiguities": ["文档中不清楚或需要确认的地方"]
+}}
+
+注意：
+- 必须覆盖输入中的每一个 [章节 N]，不要遗漏
+- 表格内容按“ | ”分隔，请按表头和行内容理解；空白的测试记录模板不要当成需求
+- 流程说明要标为 process 且 testable=true
+""",
+        expected_output_format="json"
+    )
+
     GENERATE_TEST_CASES = PromptTemplate(
         name="generate_test_cases",
         system_prompt=SYSTEM_PROMPT_TEST_CASE_GENERATION,
         user_prompt_template="""
-请为以下测试点生成测试用例：
+请基于下面的需求证据生成测试用例：
 
 【模块名称】: {module_name}
+【文档类型】: {document_type}
+【当前章节内容类型】: {content_role}
 【测试点】: {test_point}
 【测试维度】: {dimensions}
-【需求上下文】: {requirement_context}
+【需求原文证据】: {requirement_evidence}
+【业务规则】: {business_rules}
+【数据要求】: {data_requirements}
+【依赖条件】: {dependencies}
+【覆盖建议】: {test_coverage_suggestions}
+【文档整体理解】: {document_summary}
+【完整需求上下文】: {requirement_context}
 {knowledge_context}
 【系统配置】:
 - 系统名称: {system_name}
 - 管理员账号: {admin_user}
 - 普通用户账号: {normal_user}
 
-请生成覆盖该测试点的测试用例，输出JSON格式：
+输出JSON格式：
 {{
   "cases": [
     {{
-      "case_name": "用例名称（应包含测试点+场景描述）",
+      "case_name": "用例名称（测试点+具体场景）",
       "scene_name": "测试场景（如：正常操作、异常输入、边界值测试等）",
       "case_type": "用例类型（功能测试/异常测试/边界值测试/安全测试等）",
       "priority": "优先级（P0/P1/P2）",
       "acceptance_purpose": "验收目的",
+      "requirement_evidence": "本条用例对应的原文关键句",
       "preconditions": [
         "前置条件1（根据具体功能定制）",
         "前置条件2"
       ],
       "steps": [
-        "步骤1",
+        "步骤1（写清操作对象和输入数据）",
         "步骤2"
       ],
       "expected_result": [
-        "预期结果1",
+        "预期结果1（写清可验证检查点）",
         "预期结果2"
       ],
       "verify_points": ["校验点列表"]
@@ -283,11 +368,15 @@ class PromptManager:
 }}
 
 注意：
-- preconditions应根据实际功能定制，不要使用通用模板
-- steps步骤应具体明确，避免过于笼统
-- 每个测试点生成2-5个用例，覆盖不同维度
-- 避免生成重复或相似的用例
-- 如果有知识库参考内容，请参考历史文档的风格和模式生成用例
+- 只能基于需求原文证据和完整需求上下文生成，不得引入文档外的页面或规则
+- 每条用例必须能在 requirement_evidence 中追溯到依据
+- preconditions 必须结合实际功能，不允许通用模板
+- steps 必须可执行，写清操作对象、输入数据和检查点
+- expected_result 必须可验证，不允许只写“功能正常”
+- 每个测试点生成2-5条用例，覆盖不同维度
+- 默认只生成功能测试/核心功能测试用例；除非需求或用户明确强调性能、安全、兼容性、异常、边界值等类型，否则不要生成其它类型
+- 如果有知识库参考内容，只参考风格，不引入知识库中不适用于本需求的内容
+- 若当前章节内容类型为 process，则按流程顺序覆盖每个步骤、判断分支和异常/回退路径，预期结果写清流程产出或状态变化
 """,
         expected_output_format="json"
     )
@@ -604,6 +693,7 @@ IMPORTS_TO_ADD:
     def get_template(self, name: str) -> PromptTemplate:
         """获取模板"""
         templates = {
+            "understand_document": self.UNDERSTAND_DOCUMENT,
             "analyze_test_points": self.ANALYZE_TEST_POINTS,
             "generate_test_cases": self.GENERATE_TEST_CASES,
             "review_test_cases": self.REVIEW_TEST_CASES,
@@ -633,6 +723,14 @@ IMPORTS_TO_ADD:
             "admin_user": "admin",
             "normal_user": "user",
             "requirement_context": "",
+            "document_summary": "",
+            "document_type": "mixed",
+            "content_role": "mixed",
+            "requirement_evidence": "",
+            "business_rules": "",
+            "data_requirements": "",
+            "dependencies": "",
+            "test_coverage_suggestions": "",
             "cases_content": "",
             "existing_cases_count": 0,
             "missing_scenarios": "",

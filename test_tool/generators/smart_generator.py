@@ -10,6 +10,7 @@ from ..core.models import TestCase, RequirementSection
 from ..core.config import GenerationConfig
 from ..core.logging import get_logger
 from .test_point_analyzer import TestPoint, ModuleAnalysis
+from .action_classifier import filter_cases_to_requested_types
 
 logger = get_logger("generators.smart_generator")
 
@@ -52,12 +53,26 @@ class SmartCaseGenerator:
 
         dimensions_str = ", ".join(context.test_point.dimensions)
 
+        requirement_evidence = context.test_point.requirement_evidence or context.test_point.related_requirement
+        business_rules = "\n".join(context.test_point.business_rules)
+        data_requirements = "\n".join(context.test_point.data_requirements)
+        dependencies = "\n".join(context.test_point.dependencies)
+        coverage_suggestions = "\n".join(context.test_point.test_coverage_suggestions)
+
         system_prompt, user_prompt = self.prompt_manager.build_prompt(
             "generate_test_cases",
             module_name=context.module_name,
             test_point=context.test_point.point_name,
             dimensions=dimensions_str,
             requirement_context=context.requirement_context,
+            document_summary=context.test_point.document_context or "文档未提供整体摘要",
+            content_role=context.test_point.content_role or "mixed",
+            document_type=context.test_point.document_type or "mixed",
+            requirement_evidence=requirement_evidence,
+            business_rules=business_rules or "文档未明确",
+            data_requirements=data_requirements or "文档未明确",
+            dependencies=dependencies or "文档未明确",
+            test_coverage_suggestions=coverage_suggestions or "无",
             knowledge_context=context.knowledge_context,
             system_name=context.system_config.system_name,
             admin_user=context.system_config.admin_user,
@@ -248,7 +263,41 @@ class SmartCaseGenerator:
             )
             cases.append(case)
 
-        return cases
+        cases = [
+            case for case in cases
+            if self._is_specific_enough(case)
+        ]
+
+        requirement_signal = "\n".join(
+            [
+                context.requirement_context,
+                context.test_point.point_name,
+                context.test_point.related_requirement,
+                context.test_point.requirement_evidence,
+                " ".join(context.test_point.dimensions),
+            ]
+        )
+        return filter_cases_to_requested_types(cases, requirement_signal)
+
+    @staticmethod
+    def _is_specific_enough(case: TestCase) -> bool:
+        """过滤明显不可执行的泛化用例。"""
+        steps = (case.steps or "").strip()
+        expected = (case.expected_result or "").strip()
+        name = (case.name or "").strip()
+        purpose = (case.acceptance_purpose or "").strip()
+
+        if not name or not purpose or not steps or not expected:
+            return False
+        if len(steps) < 20:
+            return False
+        if len(expected) < 8:
+            return False
+        if steps == "1. 进入功能页面。":
+            return False
+        if expected in {"操作成功完成。", "功能正常。", "功能正确。"}:
+            return False
+        return True
 
     def _fallback_case(self, context: GenerationContext) -> List[TestCase]:
         """备用用例生成"""
@@ -270,16 +319,39 @@ class SmartCaseGenerator:
         point: TestPoint,
         section_map: Dict[str, RequirementSection]
     ) -> Optional[RequirementSection]:
-        """查找关联章节"""
-        if point.related_requirement in section_map:
-            return section_map[point.related_requirement]
+        """查找与测试点最相关的章节，优先按原文证据匹配，其次按标题/内容匹配。"""
+        evidence = (point.requirement_evidence or point.related_requirement or "").strip()
+        if evidence and evidence in section_map:
+            return section_map[evidence]
+
+        if evidence:
+            for section in section_map.values():
+                section_text = section.title + "\n" + "\n".join(section.content)
+                if evidence in section_text:
+                    return section
 
         for title, section in section_map.items():
-            if point.point_name in title or title in point.point_name:
+            if point.point_name and point.point_name in title:
+                return section
+            if point.point_name and point.point_name in "\n".join(section.content):
                 return section
 
         if point.module_name in section_map:
             return section_map[point.module_name]
+
+        # 兜底：找内容重合度最高的章节，避免上下文为空导致模型臆造
+        if point.point_name or evidence:
+            query = point.point_name or evidence
+            best_section = None
+            best_score = 0
+            for section in section_map.values():
+                section_text = section.title + "\n" + "\n".join(section.content)
+                score = sum(1 for char in set(query) if char in section_text)
+                if score > best_score:
+                    best_score = score
+                    best_section = section
+            if best_section is not None and best_score >= 2:
+                return best_section
 
         return None
 

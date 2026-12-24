@@ -132,16 +132,25 @@ def load_llm_config_from_env() -> LLMConfig:
     )
 
 
+def _env_file_has_llm_keys(env_path: Path) -> bool:
+    """判断 .env 是否显式配置了 LLM 字段（本地模型可能没有 API Key）"""
+    try:
+        content = env_path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return any(line.strip().startswith("LLM_") for line in content.splitlines())
+
+
 def load_llm_config() -> LLMConfig:
     """加载LLM配置，优先级：.env文件 / 环境变量 > llm_config.json
 
     密钥等敏感信息应放在 .env（不入库），llm_config.json 仅保留非敏感默认配置。
     """
-    # 优先 .env 文件
+    # 优先 .env 文件；只要显式写了 LLM 配置，就尊重本地模型等无密钥场景
     env_file = find_env_file()
     if env_file is not None:
         env_file_config = load_llm_config_from_env_file(env_file)
-        if env_file_config and env_file_config.api_key:
+        if env_file_config and (env_file_config.api_key or _env_file_has_llm_keys(env_file)):
             return env_file_config
 
     # 其次环境变量

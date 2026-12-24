@@ -699,14 +699,20 @@ def run_automation_code(
         "pytest",
         str(script_path),
         f"--junitxml={junit_path}",
-        f"--output={artifacts_dir}",
-        "--tracing=retain-on-failure",
-        "--screenshot=only-on-failure",
-        "--video=retain-on-failure",
         "--color=no",
     ]
-    if not headless:
-        command.append("--headed")
+    # playwright 专属参数只在安装了 pytest-playwright 时传入，否则 pytest 会因无法识别参数直接退出
+    import importlib.util
+
+    if importlib.util.find_spec("pytest_playwright") is not None:
+        command.extend([
+            f"--output={artifacts_dir}",
+            "--tracing=retain-on-failure",
+            "--screenshot=only-on-failure",
+            "--video=retain-on-failure",
+        ])
+        if not headless:
+            command.append("--headed")
 
     try:
         ctx.emit("progress", {
@@ -930,12 +936,13 @@ def auto_fix_test_cases(ctx: ToolContext) -> dict:
     )
 
 
-def export_test_cases(ctx: ToolContext, format: str = "excel") -> dict:
+def export_test_cases(ctx: ToolContext, format: str = "markdown") -> dict:
     """导出会话中当前的测试用例，返回下载链接。"""
     from ..exporters import (
         export_cases_to_csv,
         export_cases_to_excel,
         export_cases_to_freemind,
+        export_cases_to_markdown,
         export_cases_to_word,
         export_cases_to_xmind,
     )
@@ -944,12 +951,13 @@ def export_test_cases(ctx: ToolContext, format: str = "excel") -> dict:
     if not cases:
         return _err("会话中暂无测试用例，请先调用 generate_test_cases。")
 
-    fmt = (format or "excel").lower()
+    fmt = (format or "markdown").lower()
     out_dir = ctx.session.output_dir
     job_id = ctx.session.job_id
     root_title = "测试用例"
 
     exporters = {
+        "markdown": (".md", lambda p: export_cases_to_markdown(cases, p)),
         "excel": (".xlsx", lambda p: export_cases_to_excel(cases, p)),
         "csv": (".csv", lambda p: export_cases_to_csv(cases, p)),
         "word": (".docx", lambda p: export_cases_to_word(cases, p)),
@@ -965,8 +973,8 @@ def export_test_cases(ctx: ToolContext, format: str = "excel") -> dict:
             ctx.session.export_files.append(item)
         return item
 
-    # all = 全部格式；未知格式回退 excel
-    targets = list(exporters.keys()) if fmt == "all" else ([fmt] if fmt in exporters else ["excel"])
+    # all = 全部格式；未知格式回退 Markdown
+    targets = list(exporters.keys()) if fmt == "all" else ([fmt] if fmt in exporters else ["markdown"])
 
     try:
         latest = None
@@ -1225,13 +1233,13 @@ TOOL_SCHEMAS: List[dict] = [
         "type": "function",
         "function": {
             "name": "export_test_cases",
-            "description": "将会话中的测试用例导出为文件并返回下载链接。支持 excel/csv/word/xmind（思维导图）/freemind（.mm 导图），或 all（全部格式一次导出）。",
+            "description": "将会话中的测试用例导出为文件并返回下载链接。默认导出 markdown；用户明确要求时支持 excel/csv/word/xmind（思维导图）/freemind（.mm 导图），或 all（全部格式一次导出）。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "format": {
                         "type": "string",
-                        "enum": ["excel", "csv", "word", "xmind", "freemind", "all"],
+                        "enum": ["markdown", "excel", "csv", "word", "xmind", "freemind", "all"],
                         "description": "导出格式，默认 excel；all 为全部格式",
                     },
                 },

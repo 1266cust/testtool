@@ -46,6 +46,22 @@ def read_pdf_file(
             page_text = page.extract_text() or ""
             if page_text.strip():
                 text_parts.append(page_text)
+
+            # 补充表格结构，避免用表格编写的用例/测试记录模板被压成无结构文本
+            try:
+                tables = page.extract_tables() or []
+            except Exception:  # noqa: BLE001
+                tables = []
+            normalized_page = " ".join(page_text.split())
+            for table in tables:
+                for row in table:
+                    cells = [" ".join((cell or "").split()) for cell in row]
+                    if not any(cells):
+                        continue
+                    row_line = " | ".join(cells)
+                    if " ".join(row_line.split()) not in normalized_page:
+                        text_parts.append(row_line)
+
             if progress_callback:
                 progress_callback(PDFParseProgress(
                     total_pages=total_pages,

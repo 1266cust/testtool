@@ -102,6 +102,49 @@ def export_cases_to_excel(cases: List[TestCase], path: Path) -> Path:
         return alt
 
 
+def export_cases_to_markdown(cases: List[TestCase], path: Path, title: str = "测试用例") -> Path:
+    """导出测试用例到 Markdown 文档，按模块分组并保留完整字段。"""
+    modules: dict[str, List[TestCase]] = {}
+    for case in cases:
+        safe_case = _sanitize_case(case)
+        modules.setdefault(safe_case.module, []).append(safe_case)
+
+    lines: List[str] = [
+        f"# {title}",
+        "",
+        f"共 {len(cases)} 条测试用例。",
+        "",
+    ]
+
+    for module_name, module_cases in modules.items():
+        lines.extend([f"## {module_name}", ""])
+        for case in module_cases:
+            lines.extend(
+                [
+                    f"### {case.case_id} {case.name}",
+                    "",
+                    f"- **验收目的**：{case.acceptance_purpose}",
+                    f"- **预置条件**：{case.preconditions}",
+                    "- **操作步骤**",
+                    f"  {case.steps}",
+                    f"- **预期结果**：{case.expected_result}",
+                    f"- **用例类型**：{case.case_type}",
+                    f"- **优先级**：{case.priority}",
+                    "",
+                ]
+            )
+
+    content = "\n".join(lines).rstrip() + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.write_text(content, encoding="utf-8")
+        return path
+    except PermissionError:
+        alt = _with_timestamp_suffix(path)
+        alt.write_text(content, encoding="utf-8")
+        return alt
+
+
 def _slugify(text: str) -> str:
     """生成可用于书签ID的安全字符串"""
     import re

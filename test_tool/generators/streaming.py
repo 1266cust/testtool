@@ -511,6 +511,32 @@ def streaming_generate_llm(
         text_test_points, module_analyses = analyzer.analyze_all_sections_parallel(
             all_sections, ui_results, max_workers=llm_config.max_workers
         )
+        understanding = analyzer.last_understanding
+        usable_sections = analyzer.last_usable_sections
+        if understanding is not None and understanding.llm_used:
+            skipped = len(all_sections) - len(usable_sections)
+            yield format_sse("progress", {
+                "job_id": state.job_id,
+                "pct": 18,
+                "message": (
+                    f"文档类型识别为 {understanding.document_type}，"
+                    f"可生成用例章节 {len(usable_sections)}/{len(all_sections)}"
+                    + (f"，已跳过 {skipped} 个模板/已有用例/背景章节" if skipped else "")
+                ),
+                "cases_count": 0,
+                "phase": "analyze",
+            })
+        all_sections = usable_sections
+
+    if not all_sections and not vision_test_points:
+        yield format_sse("progress", {
+            "job_id": state.job_id,
+            "pct": 100,
+            "message": "未识别到可生成测试用例的需求内容（可能是已有用例、测试记录模板或背景说明）。",
+            "cases_count": 0,
+            "phase": "analyze",
+        })
+        return []
 
     all_test_points = _merge_test_points(text_test_points, vision_test_points)
     total_points = len(all_test_points) or 1
@@ -556,11 +582,12 @@ def streaming_generate_llm(
         batch = all_test_points[batch_start:batch_start + max_workers]
 
         def _gen_one(point):
-            related_section = None
-            for title, sec in section_map.items():
-                if point.related_requirement == title or point.point_name in title or title in point.point_name:
-                    related_section = sec
-                    break
+            related_section = section_map.get(point.module_name)
+            if related_section is None:
+                for title, sec in section_map.items():
+                    if point.related_requirement == title or point.point_name in title or title in point.point_name:
+                        related_section = sec
+                        break
             requirement_context = "\n".join(related_section.content) if related_section else ""
             context = GenerationContext(
                 module_name=point.module_name,

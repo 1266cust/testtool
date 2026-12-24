@@ -37,6 +37,23 @@ def parse_headings(text: str) -> List[RequirementSection]:
             sections.append(current)
             continue
 
+        # 中文编号标题，如 "一、登录模块" / "（一）账号登录" / "第三章 测试流程"
+        chinese_heading = re.match(r"^([一二三四五六七八九十]+)[、.．]\s*(.+)$", stripped)
+        if chinese_heading:
+            current = RequirementSection(level=1, title=chinese_heading.group(2).strip())
+            sections.append(current)
+            continue
+        chinese_subheading = re.match(r"^[（(]([一二三四五六七八九十]+)[）)]\s*(.+)$", stripped)
+        if chinese_subheading:
+            current = RequirementSection(level=2, title=chinese_subheading.group(2).strip())
+            sections.append(current)
+            continue
+        chapter_heading = re.match(r"^第[一二三四五六七八九十\d]+[章节部分]\s*(.*)$", stripped)
+        if chapter_heading and chapter_heading.group(1).strip():
+            current = RequirementSection(level=1, title=chapter_heading.group(1).strip())
+            sections.append(current)
+            continue
+
         if current is None:
             current = RequirementSection(level=1, title="整体需求")
             sections.append(current)

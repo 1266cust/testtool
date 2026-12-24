@@ -38,6 +38,19 @@ class TestExportFormats:
         ]
         self.ctx = ctx
 
+    def test_export_markdown(self, session):
+        result = export_test_cases(self.ctx, format="markdown")
+        assert result["ok"] is True
+        assert result["exported_formats"] == ["markdown"]
+        assert (session.output_dir / "test_cases.md").exists()
+        assert result["latest"]["url"] == "/download/t-export/test_cases.md"
+
+    def test_export_defaults_to_markdown(self, session):
+        result = export_test_cases(self.ctx)
+        assert result["ok"] is True
+        assert result["exported_formats"] == ["markdown"]
+        assert (session.output_dir / "test_cases.md").exists()
+
     def test_export_xmind(self, session):
         result = export_test_cases(self.ctx, format="xmind")
         assert result["ok"] is True
@@ -53,15 +66,15 @@ class TestExportFormats:
     def test_export_all_formats(self, session):
         result = export_test_cases(self.ctx, format="all")
         assert result["ok"] is True
-        assert result["exported_formats"] == ["excel", "csv", "word", "xmind", "freemind"]
-        for name in ("test_cases.xlsx", "test_cases.csv", "test_cases.docx", "test_cases.xmind", "test_cases.mm"):
+        assert result["exported_formats"] == ["markdown", "excel", "csv", "word", "xmind", "freemind"]
+        for name in ("test_cases.md", "test_cases.xlsx", "test_cases.csv", "test_cases.docx", "test_cases.xmind", "test_cases.mm"):
             assert (session.output_dir / name).exists(), name
-        assert len(result["files"]) == 5
+        assert len(result["files"]) == 6
 
-    def test_export_unknown_format_falls_back_excel(self, session):
+    def test_export_unknown_format_falls_back_markdown(self, session):
         result = export_test_cases(self.ctx, format="pdf")
         assert result["ok"] is True
-        assert result["exported_formats"] == ["excel"]
+        assert result["exported_formats"] == ["markdown"]
 
     def test_export_no_cases(self, session):
         session.cases = []

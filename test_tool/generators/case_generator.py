@@ -9,7 +9,7 @@ from ..core.config import GenerationConfig
 from ..core.models import TestCase, RequirementSection, UIElement, UIElementType, UIAnalysisResult
 from ..parsers.image_parser import extract_text_from_file, analyze_ui_image
 from .heading_parser import parse_headings
-from .action_classifier import classify_action, infer_case_type, infer_priority
+from .action_classifier import classify_action, filter_cases_to_requested_types, infer_case_type, infer_priority
 from ..utils.file_utils import is_supported_file, is_image_file, SUPPORTED_EXTENSIONS
 from ..utils.text_utils import clean_feature_line, short_text, split_points
 from ..core.logging import get_logger
@@ -133,7 +133,7 @@ def sections_to_test_cases(
                 ))
                 temp_index += 1
 
-    return cases
+    return filter_cases_to_requested_types(cases, module_name + "\n" + content_text)
 
 
 def _get_scenarios_for_action(action: str) -> List[Tuple[str, str, str, Optional[str], str]]:
@@ -573,7 +573,7 @@ def generate_ui_element_test_cases(
         ))
         temp_index += 1
 
-    return cases
+    return filter_cases_to_requested_types(cases, "")
 
 
 def expand_to_min_cases(cases: List[TestCase], min_cases: int) -> List[TestCase]:
@@ -812,7 +812,7 @@ def _generate_cases_from_vision_test_points_template(
                 ))
                 temp_index += 1
 
-    return cases
+    return filter_cases_to_requested_types(cases, "")
 
 
 def _copy_cfg_with_callback(cfg: GenerationConfig, progress_cb) -> GenerationConfig:
@@ -935,12 +935,32 @@ def generate_with_llm(
     text_test_points = []
     module_analyses: dict = {}
     if all_sections:
-        _progress("analyzing", 0, len(all_sections), f"正在分析 {len(all_sections)} 个章节的测试点...")
+        _progress("analyzing", 0, len(all_sections), f"正在理解文档并分析 {len(all_sections)} 个章节的测试点...")
         analyzer = TestPointAnalyzer(llm_client)
         text_test_points, module_analyses = analyzer.analyze_all_sections_parallel(
             all_sections, ui_results, max_workers=llm_config.max_workers
         )
+        understanding = analyzer.last_understanding
+        usable_sections = analyzer.last_usable_sections
+        if understanding is not None and understanding.llm_used:
+            logger.info(
+                f"Document understanding: type={understanding.document_type}, "
+                f"usable={len(usable_sections)}/{len(all_sections)}"
+            )
+            _progress(
+                "analyzing",
+                len(usable_sections),
+                len(all_sections),
+                f"文档类型识别为 {understanding.document_type}，"
+                f"可生成用例章节 {len(usable_sections)}/{len(all_sections)}",
+            )
+        # 后续兜底和上下文只使用已识别为可测试的章节，避免从模板/已有用例中臆造需求
+        all_sections = usable_sections
         logger.info(f"Analyzed {len(text_test_points)} text test points")
+
+    if not all_sections and not vision_test_points:
+        logger.warning("No usable sections or vision test points found after document understanding")
+        return []
 
     all_test_points = _merge_test_points(text_test_points, vision_test_points)
 
@@ -956,6 +976,11 @@ def generate_with_llm(
         all_test_points, all_sections, gen_cfg, module_analyses, project_id,
         max_workers=llm_config.max_workers,
     )
+    requirement_context = "\n".join(
+        section.title + "\n" + "\n".join(section.content)
+        for section in all_sections
+    )
+    cases = filter_cases_to_requested_types(cases, requirement_context)
     _progress("generating", len(all_test_points), len(all_test_points), "用例生成完成")
 
     if len(cases) < min_cases:

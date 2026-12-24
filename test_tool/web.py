@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 from flask import Flask, abort, jsonify, render_template, request, send_file, Response, stream_with_context
 
-from .exporters import export_cases_to_csv, export_cases_to_excel, export_cases_to_word
+from .exporters import export_cases_to_csv, export_cases_to_excel, export_cases_to_markdown, export_cases_to_word
 from .generators import parse_requirement_path, generate_with_llm
 from .generators.code_generator import AutomationCodeGenerator
 from .generators.ui_interaction_generator import UIInteractionGenerator
@@ -233,6 +233,194 @@ def validate_upload_file(file) -> tuple[bool, str]:
     return True, ""
 
 
+_LLM_ENV_KEYS = {
+    "provider": "LLM_PROVIDER",
+    "model_name": "LLM_MODEL",
+    "api_key": "LLM_API_KEY",
+    "base_url": "LLM_BASE_URL",
+    "max_tokens": "LLM_MAX_TOKENS",
+    "temperature": "LLM_TEMPERATURE",
+    "max_workers": "LLM_MAX_WORKERS",
+    "reasoning_effort": "LLM_REASONING_EFFORT",
+    "vision_provider": "LLM_VISION_PROVIDER",
+    "vision_model_name": "LLM_VISION_MODEL",
+    "vision_api_key": "LLM_VISION_API_KEY",
+    "vision_base_url": "LLM_VISION_BASE_URL",
+}
+
+
+def _llm_config_dict(config) -> dict:
+    return {
+        "provider": config.provider,
+        "model_name": config.model_name,
+        "api_key_set": bool(config.api_key),
+        "base_url": config.base_url or "",
+        "max_tokens": config.max_tokens,
+        "temperature": config.temperature,
+        "max_workers": config.max_workers,
+        "reasoning_effort": config.reasoning_effort or "",
+        "vision_provider": config.vision_provider or "",
+        "vision_model_name": config.vision_model_name or "",
+        "vision_api_key_set": bool(config.vision_api_key),
+        "vision_base_url": config.vision_base_url or "",
+    }
+
+
+def _update_llm_env_file(env_path: Path, values: dict, api_key: str | None) -> None:
+    """更新 .env 中的 LLM 配置，保留其它配置行。"""
+    lines: list[str] = []
+    if env_path.exists():
+        try:
+            lines = env_path.read_text(encoding="utf-8").splitlines()
+        except OSError as exc:
+            logger.warning(f"读取 .env 失败，将重建 LLM 配置: {exc}")
+
+    key_to_value = {env_key: str(values[field]) for field, env_key in _LLM_ENV_KEYS.items() if field in values}
+    if api_key is not None:
+        key_to_value["LLM_API_KEY"] = api_key
+
+    updated_keys: set[str] = set()
+    output_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            output_lines.append(line)
+            continue
+        key = stripped.split("=", 1)[0].strip()
+        if key in key_to_value:
+            output_lines.append(f"{key}={key_to_value[key]}")
+            updated_keys.add(key)
+        else:
+            output_lines.append(line)
+
+    for key, value in key_to_value.items():
+        if key not in updated_keys:
+            output_lines.append(f"{key}={value}")
+
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    env_path.write_text("\n".join(output_lines) + "\n", encoding="utf-8")
+
+
+_LLM_PROFILE_FILE_NAME = ".llm_profiles.json"
+_LLM_PROVIDERS = {"deepseek", "openai", "anthropic", "claude", "local", "ollama"}
+
+
+def _llm_profiles_path() -> Path:
+    """模型档案文件路径；该文件被 .gitignore 忽略，可保存 API Key。"""
+    return BASE_DIR / _LLM_PROFILE_FILE_NAME
+
+
+def _read_llm_profiles() -> dict:
+    """读取模型档案，损坏时返回空档案而不影响页面打开。"""
+    default = {"version": 1, "active_profile_id": "", "profiles": []}
+    path = _llm_profiles_path()
+    if not path.exists():
+        return default
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning(f"读取模型档案失败: {exc}")
+        return default
+    if not isinstance(data, dict):
+        return default
+
+    raw_profiles = data.get("profiles")
+    profiles = []
+    if isinstance(raw_profiles, list):
+        for profile in raw_profiles:
+            if not isinstance(profile, dict):
+                continue
+            profile_id = str(profile.get("id", "")).strip()
+            if not profile_id:
+                continue
+            profile["id"] = profile_id
+            profile.setdefault("name", profile_id)
+            profile.setdefault("provider", "deepseek")
+            profile.setdefault("model_name", "")
+            for field in ("api_key", "base_url", "reasoning_effort",
+                          "vision_provider", "vision_model_name",
+                          "vision_api_key", "vision_base_url"):
+                profile.setdefault(field, "")
+            profile.setdefault("max_tokens", 32768)
+            profile.setdefault("temperature", 0.7)
+            profile.setdefault("max_workers", 4)
+            profiles.append(profile)
+
+    active_profile_id = str(data.get("active_profile_id", "")).strip()
+    return {
+        "version": 1,
+        "active_profile_id": active_profile_id,
+        "profiles": profiles,
+    }
+
+
+def _write_llm_profiles(data: dict) -> None:
+    """保存模型档案。"""
+    path = _llm_profiles_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _llm_profile_from_config(config, profile_id: str, name: str) -> dict:
+    """把当前 LLMConfig 转成模型档案。"""
+    profile = {"id": profile_id, "name": name}
+    for field in _LLM_ENV_KEYS:
+        profile[field] = getattr(config, field, None)
+    return profile
+
+
+def _sanitize_llm_profile(profile: dict, active_profile_id: str) -> dict:
+    """返回给前端的档案不包含明文密钥。"""
+    safe = dict(profile)
+    safe["api_key_set"] = bool(safe.pop("api_key", None))
+    safe["vision_api_key_set"] = bool(safe.pop("vision_api_key", None))
+    safe["is_active"] = safe.get("id") == active_profile_id
+    return safe
+
+
+def _llm_profiles_payload() -> dict:
+    """读取档案列表；首次打开时用当前配置生成一个默认档案。"""
+    path_exists = _llm_profiles_path().exists()
+    data = _read_llm_profiles()
+    if not path_exists and not data["profiles"]:
+        current = load_llm_config()
+        profile = _llm_profile_from_config(current, "default", "当前模型")
+        data["profiles"].append(profile)
+        data["active_profile_id"] = "default"
+        _write_llm_profiles(data)
+
+    return {
+        "config": _llm_config_dict(load_llm_config()),
+        "profiles": [
+            _sanitize_llm_profile(profile, data["active_profile_id"])
+            for profile in data["profiles"]
+        ],
+        "active_profile_id": data["active_profile_id"],
+    }
+
+
+def _find_llm_profile(data: dict, profile_id: str) -> dict | None:
+    for profile in data["profiles"]:
+        if profile.get("id") == profile_id:
+            return profile
+    return None
+
+
+def _apply_llm_profile(profile: dict) -> None:
+    """把选中的模型档案写入当前 .env，供生成流程读取。"""
+    values = {}
+    for field in _LLM_ENV_KEYS:
+        value = profile.get(field)
+        values[field] = "" if value is None else value
+    env_path = find_env_file() or BASE_DIR / ".env"
+    _update_llm_env_file(env_path, values, None)
+
+
+def _new_llm_profile_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+
 @app.get("/")
 def index():
     llm_config = load_llm_config()
@@ -256,6 +444,130 @@ def index():
     )
 
 
+@app.get("/llm-config")
+def get_llm_config():
+    """返回当前模型、模型档案列表和启用中的档案，密钥只返回是否已配置。"""
+    return jsonify(_llm_profiles_payload())
+
+
+@app.post("/llm-config")
+def save_llm_config():
+    """保存并启用一个模型档案。"""
+    try:
+        values = {
+            "provider": (request.form.get("provider") or "deepseek").strip(),
+            "model_name": (request.form.get("model_name") or "").strip(),
+            "base_url": (request.form.get("base_url") or "").strip(),
+            "max_tokens": int(request.form.get("max_tokens") or 32768),
+            "temperature": float(request.form.get("temperature") or 0.7),
+            "max_workers": int(request.form.get("max_workers") or 4),
+            "reasoning_effort": (request.form.get("reasoning_effort") or "").strip(),
+            "vision_provider": (request.form.get("vision_provider") or "").strip(),
+            "vision_model_name": (request.form.get("vision_model_name") or "").strip(),
+            "vision_base_url": (request.form.get("vision_base_url") or "").strip(),
+        }
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "数值配置无效，请检查 Token 上限、温度和并发数。"}), 400
+
+    profile_name = (request.form.get("profile_name") or values["model_name"] or "未命名模型").strip()
+    if not values["model_name"]:
+        return jsonify({"success": False, "error": "模型名称不能为空。"}), 400
+    if values["provider"] not in _LLM_PROVIDERS:
+        return jsonify({"success": False, "error": "不支持的服务商。"}), 400
+    if values["max_tokens"] < 1024 or values["max_tokens"] > 200000:
+        return jsonify({"success": False, "error": "Token 上限必须在 1024 到 200000 之间。"}), 400
+    if not 0 <= values["temperature"] <= 2:
+        return jsonify({"success": False, "error": "温度必须在 0 到 2 之间。"}), 400
+    if not 1 <= values["max_workers"] <= 16:
+        return jsonify({"success": False, "error": "并发数必须在 1 到 16 之间。"}), 400
+    if values["reasoning_effort"] and values["reasoning_effort"] not in {"low", "high", "max"}:
+        return jsonify({"success": False, "error": "推理力度仅支持 low、high、max 或留空。"}), 400
+
+    data = _read_llm_profiles()
+    profile_id = (request.form.get("profile_id") or "").strip()
+    existing = _find_llm_profile(data, profile_id) if profile_id else None
+    if existing is None:
+        profile_id = _new_llm_profile_id()
+        profile = {"id": profile_id, "name": profile_name}
+        data["profiles"].append(profile)
+    else:
+        profile = existing
+        profile["name"] = profile_name
+
+    profile.update(values)
+
+    api_key = (request.form.get("api_key") or "").strip()
+    vision_api_key = (request.form.get("vision_api_key") or "").strip()
+    clear_api_key = request.form.get("clear_api_key") == "on"
+    clear_vision_api_key = request.form.get("clear_vision_api_key") == "on"
+
+    if clear_api_key:
+        profile["api_key"] = ""
+    elif api_key:
+        profile["api_key"] = api_key
+    elif "api_key" not in profile:
+        profile["api_key"] = ""
+
+    if clear_vision_api_key:
+        profile["vision_api_key"] = ""
+    elif vision_api_key:
+        profile["vision_api_key"] = vision_api_key
+    elif "vision_api_key" not in profile:
+        profile["vision_api_key"] = ""
+
+    data["active_profile_id"] = profile_id
+    _write_llm_profiles(data)
+    _apply_llm_profile(profile)
+
+    return jsonify({
+        "success": True,
+        "message": "模型配置已保存并启用。",
+        **_llm_profiles_payload(),
+    })
+
+
+@app.post("/llm-config/activate")
+def activate_llm_profile():
+    """切换当前使用的模型档案。"""
+    profile_id = (request.form.get("profile_id") or "").strip()
+    data = _read_llm_profiles()
+    profile = _find_llm_profile(data, profile_id)
+    if profile is None:
+        return jsonify({"success": False, "error": "模型配置不存在。"}), 404
+
+    data["active_profile_id"] = profile_id
+    _write_llm_profiles(data)
+    _apply_llm_profile(profile)
+    return jsonify({
+        "success": True,
+        "message": f"已切换到 {profile.get('name') or profile.get('model_name')}。",
+        **_llm_profiles_payload(),
+    })
+
+
+@app.post("/llm-config/delete")
+def delete_llm_profile():
+    """删除模型档案；如果删除的是启用档案，则自动切换到剩余第一个档案。"""
+    profile_id = (request.form.get("profile_id") or "").strip()
+    data = _read_llm_profiles()
+    profile = _find_llm_profile(data, profile_id)
+    if profile is None:
+        return jsonify({"success": False, "error": "模型配置不存在。"}), 404
+
+    data["profiles"] = [item for item in data["profiles"] if item.get("id") != profile_id]
+    if data["active_profile_id"] == profile_id:
+        next_profile = data["profiles"][0] if data["profiles"] else None
+        data["active_profile_id"] = next_profile.get("id", "") if next_profile else ""
+        if next_profile:
+            _apply_llm_profile(next_profile)
+    _write_llm_profiles(data)
+
+    return jsonify({
+        "success": True,
+        "message": "模型配置已删除。",
+        **_llm_profiles_payload(),
+    })
+
 @app.post("/generate")
 def generate():
     requirement_text = request.form.get("requirement_text", "").strip()
@@ -263,8 +575,8 @@ def generate():
 
     uploaded_docs = request.files.getlist("requirement_files")
     uploaded_images = request.files.getlist("image_files")
-    # 兼容旧默认值 both：归一为 excel+word，避免落入空导出分支
-    output_format = request.form.get("output_format", "excel+word").strip() or "excel+word"
+    # 默认 Markdown；兼容旧默认值 both：归一为 excel+word，避免落入空导出分支
+    output_format = request.form.get("output_format", "markdown").strip() or "markdown"
     if output_format == "both":
         output_format = "excel+word"
     min_cases_raw = request.form.get("min_cases", "300").strip()
@@ -277,7 +589,7 @@ def generate():
     llm_env_config = load_llm_config()
     llm_available = llm_env_config.api_key is not None and len(llm_env_config.api_key) > 10
 
-    if output_format not in {"excel", "csv", "word", "excel+word"}:
+    if output_format not in {"markdown", "excel", "csv", "word", "excel+word"}:
         return render_template(
             "index.html",
             error="输出格式参数无效。",
@@ -418,6 +730,8 @@ def generate():
             )
 
     generated_files: list[Path] = []
+    if output_format == "markdown":
+        generated_files.append(export_cases_to_markdown(cases, output_dir / "test_cases.md"))
     if output_format in {"excel", "excel+word"}:
         generated_files.append(export_cases_to_excel(cases, output_dir / "test_cases.xlsx"))
     if output_format == "csv":
@@ -651,8 +965,8 @@ def generate_stream():
     project_id = request.form.get("project_id", "").strip()
     uploaded_docs = request.files.getlist("requirement_files")
     uploaded_images = request.files.getlist("image_files")
-    # 兼容旧默认值 both：归一为 excel+word，避免落入空导出分支
-    output_format = request.form.get("output_format", "excel+word").strip() or "excel+word"
+    # 默认 Markdown；兼容旧默认值 both：归一为 excel+word，避免落入空导出分支
+    output_format = request.form.get("output_format", "markdown").strip() or "markdown"
     if output_format == "both":
         output_format = "excel+word"
     min_cases_raw = request.form.get("min_cases", "300").strip()
@@ -833,6 +1147,10 @@ def generate_stream():
                 return
 
             export_paths = []
+            if output_format == "markdown":
+                markdown_path = output_dir / "test_cases.md"
+                from .exporters import export_cases_to_markdown
+                export_paths.append(export_cases_to_markdown(cases, markdown_path))
             if output_format in {"excel", "excel+word"}:
                 excel_path = output_dir / "test_cases.xlsx"
                 from .exporters import export_cases_to_excel

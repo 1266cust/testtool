@@ -1,5 +1,7 @@
 import pytest
 from test_tool.generators.action_classifier import classify_action, infer_case_type, infer_priority
+from test_tool.generators.action_classifier import filter_cases_to_requested_types
+from test_tool.core.models import TestCase
 
 
 class TestClassifyAction:
@@ -87,3 +89,33 @@ class TestInferPriority:
 
     def test_default_priority(self):
         assert infer_priority("其他功能", "其他") == "P1"
+
+
+def _case(case_type: str) -> TestCase:
+    return TestCase(
+        case_id="TC-000001",
+        module="登录模块",
+        name="账号密码登录",
+        acceptance_purpose="验证登录功能",
+        preconditions="无",
+        steps="1. 输入账号密码",
+        expected_result="登录成功",
+        case_type=case_type,
+    )
+
+
+class TestCaseTypeFilter:
+    def test_default_only_functional_cases(self):
+        cases = [_case("功能测试"), _case("核心功能测试"), _case("安全测试"), _case("边界值测试")]
+        result = filter_cases_to_requested_types(cases, "普通登录功能")
+        assert [c.case_type for c in result] == ["功能测试", "核心功能测试"]
+
+    def test_explicitly_requested_case_type_is_kept(self):
+        cases = [_case("功能测试"), _case("安全测试"), _case("边界值测试")]
+        result = filter_cases_to_requested_types(cases, "登录功能，请补充安全测试")
+        assert [c.case_type for c in result] == ["功能测试", "安全测试"]
+
+    def test_all_case_types_can_be_requested(self):
+        cases = [_case("功能测试"), _case("安全测试"), _case("性能测试")]
+        result = filter_cases_to_requested_types(cases, "需要覆盖全部用例类型")
+        assert len(result) == 3
